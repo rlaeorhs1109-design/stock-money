@@ -1,17 +1,25 @@
 import json
 import os
+import re
 import warnings
-from datetime import datetime, timedelta
+from datetime import datetime
 
 import numpy as np
 import pandas as pd
-from pykrx import stock
+import requests
 
 warnings.filterwarnings("ignore")
 
+HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+    ),
+    "Referer": "https://m.stock.naver.com/",
+}
+
 DEFAULT_WEIGHTS = (0.45, 0.35, 0.20)  # (S-RIM, PER, PBR-ROE)
 
-# AI가 종목별 백테스트로 탐색할 가중치 조합 후보 (합계 1.0)
 WEIGHT_CANDIDATES = [
     (0.45, 0.35, 0.20),
     (0.60, 0.25, 0.15),
@@ -22,6 +30,19 @@ WEIGHT_CANDIDATES = [
     (0.50, 0.15, 0.35),
     (0.15, 0.45, 0.40),
 ]
+
+
+def _to_float(val, default=np.nan):
+    if val is None:
+        return default
+    s = str(val).strip().replace(",", "").replace("%", "").replace("배", "").replace("원", "")
+    s = re.sub(r"[^0-9.\-+]", "", s)
+    if s in ("", "-", "+", ".", "-.", "+."):
+        return default
+    try:
+        return float(s)
+    except Exception:
+        return default
 
 
 def evaluate_market_valuation(feat_df):
@@ -119,24 +140,31 @@ def _single_model_values(eps, bps, roe_pct, target_per, req_return_pct=8.5):
     return float(srim_val), float(per_val), float(pbr_val)
 
 
-def learn_stock_valuation_profile(hist_df, user_target_per="auto", req_return_pct=8.5):
+def learn_stock_valuation_profile(hist_df, annual_pers=None, user_target_per="auto", req_return_pct=8.5):
     """
-    [v2.1 AI 자가학습 밸류에이션 튜너]
-    1) 최근 3년 실제 거래 PER 시계열에서 이상치(상·하위 10%, 음수/극단값)를 제거한 '역사적 중앙값 PER' 자동 학습
-    2) 과거 월간/격주 스냅샷을 기반으로 60거래일 뒤 실제 주가 방향 회귀력 및 오차를 백테스트하여
-       종목별로 가장 잘 맞는 3대 모델 가중치(S-RIM, PER, PBR-ROE) 자동 최적화
+    [v2.2 AI 자가학습 밸류에이션 튜너 — 네이버 데이터 기반]
+    1) 최근 3년 실제 거래 PER 시계열(+연간 재무 PER)에서 이상치를 제거한 역사적 중앙값 PER 자동 학습
+    2) 과거 3년 주가 백테스트로 종목별 최적 3대 모델 가중치 자동 최적화
     """
-    # 1. 목표 PER 자동 학습 (또는 사용자 지정 유지)
     per_source = "AI 3년 자동학습"
     auto_per = 12.0
 
+    per_samples = []
     if hist_df is not None and not hist_df.empty and "PER" in hist_df.columns:
         valid_pers = hist_df["PER"][(hist_df["PER"] >= 2.5) & (hist_df["PER"] <= 60.0)].dropna()
         if len(valid_pers) >= 20:
             q10, q90 = valid_pers.quantile(0.10), valid_pers.quantile(0.90)
             trimmed = valid_pers[(valid_pers >= q10) & (valid_pers <= q90)]
             if len(trimmed) > 0:
-                auto_per = round(float(trimmed.median()), 1)
+                per_samples.append(float(trimmed.median()))
+
+    if annual_pers:
+        clean_ap = [p for p in annual_pers if 2.5 <= p <= 60.0]
+        if clean_ap:
+            per_samples.append(float(np.median(clean_ap)))
+
+    if per_samples:
+        auto_per = round(float(np.mean(per_samples)), 1)
 
     if isinstance(user_target_per, (int, float)) and float(user_target_per) > 0:
         target_per = round(float(user_target_per), 1)
@@ -144,7 +172,6 @@ def learn_stock_valuation_profile(hist_df, user_target_per="auto", req_return_pc
     else:
         target_per = auto_per
 
-    # 2. 과거 백테스트로 종목별 3대 모델 가중치 자동 학습
     best_weights = DEFAULT_WEIGHTS
     best_hit_rate = 68.0
     learned_flag = False
@@ -157,7 +184,6 @@ def learn_stock_valuation_profile(hist_df, user_target_per="auto", req_return_pc
         df = hist_df[["종가", "EPS", "BPS"]].dropna().copy()
         df["fut_price_60d"] = df["종가"].shift(-60)
         df = df.dropna(subset=["fut_price_60d"])
-        # 격주(10거래일) 샘플링으로 노이즈 축소 및 속도 향상
         eval_df = df.iloc[::10]
 
         if len(eval_df) >= 12:
@@ -184,7 +210,6 @@ def learn_stock_valuation_profile(hist_df, user_target_per="auto", req_return_pc
                 fv = w_s * srim_arr + w_p * per_arr + w_b * pbr_arr
                 pred_gap = (fv / np.maximum(cur_p, 1.0)) - 1.0
 
-                # 방향 회귀 적중률: 저평가(+5% 이상) -> 상승 또는 고평가(-5% 이하) -> 하락
                 sig_mask = np.abs(pred_gap) >= 0.05
                 if sig_mask.sum() >= 5:
                     dir_hits = np.mean(
@@ -194,7 +219,6 @@ def learn_stock_valuation_profile(hist_df, user_target_per="auto", req_return_pc
                 else:
                     dir_hits = np.mean(np.sign(pred_gap) == np.sign(actual_ret))
 
-                # 미래 주가와의 상대 오차(MAPE 유사)가 작을수록 가점
                 rel_err = float(np.mean(np.abs(np.log(np.maximum(fv, 1.0) / np.maximum(fut_p, 1.0)))))
                 obj = float(dir_hits) * 1.0 - rel_err * 0.45
 
@@ -206,8 +230,7 @@ def learn_stock_valuation_profile(hist_df, user_target_per="auto", req_return_pc
 
     w_s, w_p, w_b = best_weights
     names = ["S-RIM", "목표 PER", "PBR-ROE"]
-    top_idx = int(np.argmax([w_s, w_p, w_b]))
-    best_model = names[top_idx]
+    best_model = names[int(np.argmax([w_s, w_p, w_b]))]
 
     weights_pct = {
         "srim": int(round(w_s * 100)),
@@ -246,7 +269,7 @@ def compute_stock_models(
     req_return_pct=8.5,
     weights=DEFAULT_WEIGHTS,
 ):
-    """3대 적정주가 모델 통합 산출 (AI 학습 가중치 반영)"""
+    """3대 적정주가 모델 통합 산출"""
     srim_val, per_val, pbr_val = _single_model_values(
         eps=eps, bps=bps, roe_pct=roe_pct, target_per=target_per, req_return_pct=req_return_pct
     )
@@ -302,23 +325,158 @@ def compute_stock_models(
     }
 
 
-def _fetch_ticker_3yr_history(ticker, end_dt):
-    """단일 종목의 최근 3년 주가 + 펀더멘털(PER/EPS/BPS) 시계열 수집"""
-    s_str = (end_dt - timedelta(days=1100)).strftime("%Y%m%d")
-    e_str = end_dt.strftime("%Y%m%d")
+def _fetch_naver_stock_data(session, ticker):
+    """네이버 모바일 증권 API로 종목 현재가, 재무지표(PER/PBR/EPS/BPS/배당), 3년 주가 & 연간 재무 수집"""
+    # 1. 실시간/최신 시세
+    price, chg_pct = np.nan, 0.0
     try:
-        ohlcv = stock.get_market_ohlcv_by_date(s_str, e_str, ticker)
-        fund = stock.get_market_fundamental_by_date(s_str, e_str, ticker)
-        if ohlcv is None or ohlcv.empty or fund is None or fund.empty:
-            return pd.DataFrame()
-        merged = ohlcv[["종가"]].join(fund[["BPS", "PER", "PBR", "EPS", "DIV"]], how="inner")
-        return merged.sort_index()
+        r_rt = session.get(
+            f"https://polling.finance.naver.com/api/realtime/domestic/stock/{ticker}",
+            headers=HEADERS,
+            timeout=10,
+        )
+        if r_rt.status_code == 200:
+            datas = r_rt.json().get("datas", [])
+            if datas:
+                price = _to_float(datas[0].get("closePrice"))
+                chg_pct = _to_float(datas[0].get("fluctuationsRatio"), default=0.0)
     except Exception:
-        return pd.DataFrame()
+        pass
+
+    # 2. 통합 투자지표 (PER, EPS, PBR, BPS, 배당수익률)
+    per, eps, pbr, bps, div = np.nan, np.nan, np.nan, np.nan, 0.0
+    try:
+        r_int = session.get(
+            f"https://m.stock.naver.com/api/stock/{ticker}/integration",
+            headers=HEADERS,
+            timeout=10,
+        )
+        if r_int.status_code == 200:
+            j = r_int.json()
+            for item in j.get("totalInfos", []):
+                code = str(item.get("code", "")).lower()
+                val = _to_float(item.get("value"))
+                if code == "lastcloseprice" and np.isnan(price):
+                    price = val
+                elif code == "per" and np.isnan(per):
+                    per = val
+                elif code == "eps" and np.isnan(eps):
+                    eps = val
+                elif code == "pbr" and np.isnan(pbr):
+                    pbr = val
+                elif code == "bps" and np.isnan(bps):
+                    bps = val
+                elif code == "dividendyieldratio" and not np.isnan(val):
+                    div = val
+    except Exception:
+        pass
+
+    # 3. 연간 재무제표 (연도별 EPS, BPS, PER, ROE 추출)
+    annual_map = {}  # year(int) -> {eps, bps, per, roe}
+    annual_pers = []
+    try:
+        r_fin = session.get(
+            f"https://m.stock.naver.com/api/stock/{ticker}/finance/annual",
+            headers=HEADERS,
+            timeout=10,
+        )
+        if r_fin.status_code == 200:
+            fi = r_fin.json().get("financeInfo", {})
+            titles = fi.get("trTitleList", [])
+            rows = fi.get("rowList", [])
+            col_keys = [
+                (t.get("key"), int(str(t.get("key"))[:4]), t.get("isConsensus") == "Y")
+                for t in titles
+                if t.get("key") and len(str(t.get("key"))) >= 4 and str(t.get("key"))[:4].isdigit()
+            ]
+            for row in rows:
+                rtitle = str(row.get("title", "")).strip().upper()
+                cols = row.get("columns", {})
+                field = None
+                if "EPS" in rtitle:
+                    field = "eps"
+                elif "BPS" in rtitle:
+                    field = "bps"
+                elif rtitle.startswith("PER"):
+                    field = "per"
+                elif "ROE" in rtitle:
+                    field = "roe"
+                if not field:
+                    continue
+                for k, yr, is_cns in col_keys:
+                    cell = cols.get(k, {})
+                    v = _to_float(cell.get("value"))
+                    if np.isnan(v):
+                        continue
+                    annual_map.setdefault(yr, {})[field] = v
+                    if field == "per" and not is_cns and 2.5 <= v <= 60.0:
+                        annual_pers.append(v)
+    except Exception:
+        pass
+
+    # 4. 최근 3년 일봉 종가 (약 720거래일 = 12페이지)
+    price_recs = []
+    for p in range(1, 13):
+        try:
+            r_pr = session.get(
+                f"https://m.stock.naver.com/api/stock/{ticker}/price?pageSize=60&page={p}",
+                headers=HEADERS,
+                timeout=10,
+            )
+            if r_pr.status_code != 200:
+                break
+            arr = r_pr.json()
+            if not isinstance(arr, list) or not arr:
+                break
+            for item in arr:
+                dt_s = item.get("localTradedAt")
+                cl = _to_float(item.get("closePrice"))
+                if dt_s and not np.isnan(cl):
+                    price_recs.append({"Date": pd.to_datetime(dt_s), "종가": cl})
+        except Exception:
+            break
+
+    hist_df = pd.DataFrame()
+    if price_recs:
+        hist_df = pd.DataFrame(price_recs).drop_duplicates("Date").set_index("Date").sort_index()
+        if np.isnan(price):
+            price = float(hist_df["종가"].iloc[-1])
+
+        # 누락된 최신 EPS/BPS 보완
+        sorted_yrs = sorted(annual_map.keys())
+        if (np.isnan(eps) or eps == 0) and not np.isnan(per) and per > 0 and not np.isnan(price):
+            eps = price / per
+        if (np.isnan(bps) or bps == 0) and not np.isnan(pbr) and pbr > 0 and not np.isnan(price):
+            bps = price / pbr
+
+        # 연도별 EPS/BPS를 일봉 타임라인에 매핑하여 3년 PER·백테스트 시계열 구축
+        eps_series, bps_series = [], []
+        for dt_idx in hist_df.index:
+            yr = dt_idx.year
+            e_v = annual_map.get(yr, {}).get("eps") or annual_map.get(yr - 1, {}).get("eps") or eps
+            b_v = annual_map.get(yr, {}).get("bps") or annual_map.get(yr - 1, {}).get("bps") or bps
+            eps_series.append(e_v if (e_v is not None and not np.isnan(e_v)) else np.nan)
+            bps_series.append(b_v if (b_v is not None and not np.isnan(b_v)) else np.nan)
+
+        hist_df["EPS"] = pd.Series(eps_series, index=hist_df.index).ffill().bfill()
+        hist_df["BPS"] = pd.Series(bps_series, index=hist_df.index).ffill().bfill()
+        hist_df["PER"] = np.where(hist_df["EPS"] > 0, hist_df["종가"] / hist_df["EPS"], np.nan)
+
+    return {
+        "price": price,
+        "chg_pct": chg_pct,
+        "per": per if not np.isnan(per) else (round(price / eps, 2) if (eps and eps > 0 and not np.isnan(price)) else 0.0),
+        "pbr": pbr if not np.isnan(pbr) else (round(price / bps, 2) if (bps and bps > 0 and not np.isnan(price)) else 0.0),
+        "eps": eps if not np.isnan(eps) else 0.0,
+        "bps": bps if not np.isnan(bps) else 0.0,
+        "div": div if not np.isnan(div) else 0.0,
+        "hist_df": hist_df,
+        "annual_pers": annual_pers,
+    }
 
 
 def analyze_watchlist(watchlist_path="data/watchlist.json", latest_trade_date=None):
-    """watchlist.json 종목들의 최신 재무/주가 + 3년 AI 목표PER·모델 가중치 자가학습 실행"""
+    """watchlist.json 종목들의 네이버 최신 재무/주가 + 3년 AI 목표PER·가중치 자가학습 실행"""
     if not os.path.exists(watchlist_path):
         return []
 
@@ -330,24 +488,9 @@ def analyze_watchlist(watchlist_path="data/watchlist.json", latest_trade_date=No
     if not items:
         return []
 
-    base_dt = datetime.strptime(latest_trade_date, "%Y-%m-%d") if latest_trade_date else datetime.now()
-    fund_all = pd.DataFrame()
-    ohlcv_all = pd.DataFrame()
-
-    for offset in range(0, 7):
-        d_str = (base_dt - timedelta(days=offset)).strftime("%Y%m%d")
-        try:
-            f_tmp = stock.get_market_fundamental(d_str, market="ALL")
-            o_tmp = stock.get_market_ohlcv(d_str, market="ALL")
-            if f_tmp is not None and not f_tmp.empty and o_tmp is not None and not o_tmp.empty:
-                if (o_tmp["종가"] > 0).any():
-                    fund_all = f_tmp
-                    ohlcv_all = o_tmp
-                    break
-        except Exception:
-            continue
-
+    session = requests.Session()
     results = []
+
     for s in items:
         ticker = str(s["ticker"]).zfill(6)
         name = s.get("name", ticker)
@@ -355,24 +498,18 @@ def analyze_watchlist(watchlist_path="data/watchlist.json", latest_trade_date=No
         user_tper = s.get("target_per", "auto")
 
         try:
-            if ticker in ohlcv_all.index and ticker in fund_all.index:
-                price = float(ohlcv_all.loc[ticker, "종가"])
-                chg_pct = float(ohlcv_all.loc[ticker, "등락률"]) if "등락률" in ohlcv_all.columns else 0.0
-                bps = float(fund_all.loc[ticker, "BPS"])
-                eps = float(fund_all.loc[ticker, "EPS"])
-                cur_per = float(fund_all.loc[ticker, "PER"])
-                cur_pbr = float(fund_all.loc[ticker, "PBR"])
-                cur_div = float(fund_all.loc[ticker, "DIV"])
-            else:
+            info = _fetch_naver_stock_data(session, ticker)
+            price = info["price"]
+            if np.isnan(price) or price <= 0:
                 continue
 
-            if price <= 0:
-                continue
-
-            # 3년 시계열 기반 AI 목표 PER & 모델 가중치 자동 학습
-            hist_df = _fetch_ticker_3yr_history(ticker, base_dt)
+            eps = float(info["eps"])
+            bps = float(info["bps"])
             profile = learn_stock_valuation_profile(
-                hist_df=hist_df, user_target_per=user_tper, req_return_pct=req_ret
+                hist_df=info["hist_df"],
+                annual_pers=info["annual_pers"],
+                user_target_per=user_tper,
+                req_return_pct=req_ret,
             )
 
             roe_pct = round((eps / bps) * 100.0, 2) if bps > 0 else 0.0
@@ -394,12 +531,12 @@ def analyze_watchlist(watchlist_path="data/watchlist.json", latest_trade_date=No
                     "name": name,
                     "sector": sector,
                     "price": int(round(price)),
-                    "chg_pct": round(chg_pct, 2),
+                    "chg_pct": round(float(info["chg_pct"]), 2),
                     "eps": int(round(eps)),
                     "bps": int(round(bps)),
-                    "per": round(cur_per, 2),
-                    "pbr": round(cur_pbr, 2),
-                    "div": round(cur_div, 2),
+                    "per": round(float(info["per"]), 2),
+                    "pbr": round(float(info["pbr"]), 2),
+                    "div": round(float(info["div"]), 2),
                     "roe": round(roe_pct, 1),
                     "target_per": profile["target_per"],
                     "target_per_source": profile["target_per_source"],

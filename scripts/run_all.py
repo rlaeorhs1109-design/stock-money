@@ -40,7 +40,7 @@ def main():
     latest = feat_df.iloc[-1]
 
     output = {
-        "app_version": "PRO v2.1",
+        "app_version": "PRO v2.2",
         "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M KST"),
         "latest_trade_date": latest_date_str,
         "kpi": {

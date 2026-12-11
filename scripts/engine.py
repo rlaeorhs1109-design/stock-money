@@ -1,4 +1,5 @@
 import re
+import time
 import warnings
 from datetime import datetime, timedelta
 
@@ -7,53 +8,221 @@ import pandas as pd
 import requests
 import yfinance as yf
 from bs4 import BeautifulSoup
-from pykrx import stock
 
 warnings.filterwarnings("ignore")
 
+HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+    ),
+    "Referer": "https://finance.naver.com/",
+}
 
-def _find_col(df, candidates, default=0.0):
-    if df is None or df.empty:
-        return pd.Series(dtype=float)
-    for c in candidates:
-        if c in df.columns:
-            return df[c]
-    return pd.Series(default, index=df.index)
+
+def _to_float(val, default=np.nan):
+    if val is None:
+        return default
+    s = str(val).strip().replace(",", "").replace("%", "").replace("배", "").replace("원", "").replace("억", "")
+    s = re.sub(r"[^0-9.\-+]", "", s)
+    if s in ("", "-", "+", ".", "-.", "+."):
+        return default
+    try:
+        return float(s)
+    except Exception:
+        return default
 
 
-def fetch_liquidity_data():
-    """네이버 금융 증시자금동향에서 고객예탁금 및 신용잔고 추이 수집 (최근 10페이지)"""
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+def fetch_naver_index_prices(session, code="KOSPI", pages=15, page_size=60):
+    """네이버 모바일 증권 JSON API에서 지수 일봉 시계열 수집 (로그인/KRX 차단 무관)"""
     records = []
-    for page in range(1, 11):
-        url = f"https://finance.naver.com/sise/sise_deposit.naver?&page={page}"
+    for page in range(1, pages + 1):
+        url = f"https://m.stock.naver.com/api/index/{code}/price?pageSize={page_size}&page={page}"
         try:
-            res = requests.get(url, headers=headers, timeout=10)
+            res = session.get(url, headers=HEADERS, timeout=10)
+            if res.status_code != 200:
+                break
+            data = res.json()
+            if not isinstance(data, list) or not data:
+                break
+            for item in data:
+                dt_str = item.get("localTradedAt")
+                close_v = _to_float(item.get("closePrice"))
+                if not dt_str or np.isnan(close_v):
+                    continue
+                vol_v = _to_float(item.get("accumulatedTradingVolume"), default=np.nan)
+                val_v = _to_float(item.get("accumulatedTradingValue"), default=np.nan)
+                records.append(
+                    {
+                        "Date": pd.to_datetime(dt_str),
+                        "close": close_v,
+                        "volume": vol_v,
+                        "value_raw": val_v,
+                    }
+                )
+        except Exception as e:
+            print(f"[경고] 네이버 지수({code}) {page}페이지 수집 실패: {e}")
+            break
+
+    if not records:
+        return pd.DataFrame(columns=["close", "volume", "value_raw"])
+    df = pd.DataFrame(records).drop_duplicates(subset=["Date"]).set_index("Date").sort_index()
+    return df
+
+
+def fetch_naver_index_trading_value(session, code="KOSPI", pages=25):
+    """네이버 금융 일별 시세에서 정확한 거래대금(백만원 -> 조원) 수집"""
+    records = []
+    for page in range(1, pages + 1):
+        url = f"https://finance.naver.com/sise/sise_index_day.naver?code={code}&page={page}"
+        try:
+            res = session.get(url, headers=HEADERS, timeout=10)
+            if res.status_code != 200:
+                break
             soup = BeautifulSoup(res.text, "html.parser")
             rows = soup.select("table.type_1 tr")
+            found = 0
+            for row in rows:
+                cols = [c.get_text(strip=True) for c in row.select("td")]
+                if len(cols) >= 6 and re.match(r"\d{4}\.\d{2}\.\d{2}", cols[0]):
+                    dt = datetime.strptime(cols[0], "%Y.%m.%d")
+                    close_v = _to_float(cols[1])
+                    # cols[5] = 거래대금(백만원) -> 1,000,000 백만원 = 1조원
+                    val_tril = _to_float(cols[5], default=0.0) / 1e6
+                    records.append({"Date": dt, "close_day": close_v, "val_tril": val_tril})
+                    found += 1
+            if found == 0:
+                break
+        except Exception as e:
+            print(f"[경고] 네이버 거래대금({code}) {page}페이지 실패: {e}")
+            break
+
+    if not records:
+        return pd.DataFrame(columns=["close_day", "val_tril"])
+    return pd.DataFrame(records).drop_duplicates(subset=["Date"]).set_index("Date").sort_index()
+
+
+def fetch_naver_investor_trend(session, sosok="01", pages=45):
+    """
+    네이버 금융 투자자별 매매동향 일별 수집 (bizdate 필수 파라미터 포함, 억원 단위)
+    sosok: '01'=코스피, '02'=코스닥, '03'=선물(코스피200)
+    컬럼: [날짜, 개인, 외국인, 기관계, 금융투자, 보험, 투신, 은행, 기타금융, 연기금등, 기타법인]
+    """
+    bizdate = datetime.now().strftime("%Y%m%d")
+    records = []
+    headers = dict(HEADERS)
+    headers["Referer"] = "https://finance.naver.com/sise/sise_trans_style.naver"
+
+    for page in range(1, pages + 1):
+        url = (
+            f"https://finance.naver.com/sise/investorDealTrendDay.naver"
+            f"?bizdate={bizdate}&sosok={sosok}&page={page}"
+        )
+        try:
+            res = session.get(url, headers=headers, timeout=10)
+            if res.status_code != 200:
+                break
+            soup = BeautifulSoup(res.text, "html.parser")
+            rows = soup.select("table.type_1 tr")
+            found = 0
+            for row in rows:
+                cols = [c.get_text(strip=True) for c in row.select("td")]
+                if len(cols) >= 4 and re.match(r"\d{2}\.\d{2}\.\d{2}", cols[0]):
+                    dt = datetime.strptime("20" + cols[0], "%Y.%m.%d")
+                    foreign = _to_float(cols[2], default=0.0)
+                    inst = _to_float(cols[3], default=0.0)
+                    pension = _to_float(cols[9], default=0.0) if len(cols) >= 10 else 0.0
+                    records.append(
+                        {
+                            "Date": dt,
+                            "foreign": foreign,
+                            "inst": inst,
+                            "pension": pension,
+                        }
+                    )
+                    found += 1
+            if found == 0:
+                break
+        except Exception as e:
+            print(f"[경고] 네이버 투자자수급(sosok={sosok}) {page}페이지 실패: {e}")
+            break
+
+    if not records:
+        return pd.DataFrame(columns=["foreign", "inst", "pension"])
+    return pd.DataFrame(records).drop_duplicates(subset=["Date"]).set_index("Date").sort_index()
+
+
+def fetch_liquidity_data(session, pages=20):
+    """네이버 금융 증시자금동향에서 고객예탁금 및 신용잔고 추이 수집 (억원)"""
+    records = []
+    for page in range(1, pages + 1):
+        url = f"https://finance.naver.com/sise/sise_deposit.naver?&page={page}"
+        try:
+            res = session.get(url, headers=HEADERS, timeout=10)
+            if res.status_code != 200:
+                break
+            soup = BeautifulSoup(res.text, "html.parser")
+            rows = soup.select("table.type_1 tr")
+            found = 0
             for row in rows:
                 cols = [c.get_text(strip=True) for c in row.select("td")]
                 if len(cols) >= 5 and re.match(r"\d{2}\.\d{2}\.\d{2}", cols[0]):
                     date_dt = datetime.strptime("20" + cols[0], "%Y.%m.%d")
-                    deposit = int(cols[1].replace(",", ""))  # 억원
-                    credit = int(cols[3].replace(",", ""))   # 억원
-                    records.append({"Date": date_dt, "deposit": deposit, "credit": credit})
+                    deposit = _to_float(cols[1], default=np.nan)
+                    credit = _to_float(cols[3], default=np.nan)
+                    if not np.isnan(deposit):
+                        records.append({"Date": date_dt, "deposit": deposit, "credit": credit})
+                        found += 1
+            if found == 0:
+                break
         except Exception as e:
             print(f"[경고] 예탁금 {page}페이지 수집 실패: {e}")
+            break
 
     if not records:
         return pd.DataFrame(columns=["deposit", "credit"])
     return pd.DataFrame(records).drop_duplicates(subset=["Date"]).set_index("Date").sort_index()
 
 
-def fetch_macro_data(start_str, end_str):
-    """Yahoo Finance에서 원/달러 환율, 미국채 10년물 금리, S&P500 수집"""
-    tickers = {"usdkrw": "KRW=X", "us10y": "^TNX", "sp500": "^GSPC"}
+def fetch_kospi_market_valuation(session):
+    """네이버 금융에서 코스피 최신 PER / PBR / 배당수익률 수집"""
+    per_v, pbr_v, div_v = 11.2, 0.96, 2.15
+    try:
+        url = "https://m.stock.naver.com/api/index/KOSPI/integration"
+        res = session.get(url, headers=HEADERS, timeout=10)
+        if res.status_code == 200:
+            j = res.json()
+            infos = j.get("totalInfos", [])
+            for item in infos:
+                k = str(item.get("code", "")).lower()
+                v = _to_float(item.get("value"))
+                if np.isnan(v) or v <= 0:
+                    continue
+                if k == "per":
+                    per_v = v
+                elif k == "pbr":
+                    pbr_v = v
+                elif "div" in k:
+                    div_v = v
+    except Exception:
+        pass
+    return per_v, pbr_v, div_v
+
+
+def fetch_macro_data(session, start_str, end_str):
+    """Yahoo Finance(+네이버 환율 백업)에서 원/달러 환율, 미국채 10년물 금리, S&P500, 코스피/코스닥 백업 수집"""
+    tickers = {
+        "usdkrw": "KRW=X",
+        "us10y": "^TNX",
+        "sp500": "^GSPC",
+        "yf_kospi": "^KS11",
+        "yf_kosdaq": "^KQ11",
+    }
     macro_df = pd.DataFrame()
     for name, ticker in tickers.items():
         try:
             data = yf.download(ticker, start=start_str, end=end_str, progress=False)
-            if not data.empty and "Close" in data:
+            if data is not None and not data.empty and "Close" in data:
                 close_col = data["Close"]
                 if isinstance(close_col, pd.DataFrame):
                     close_col = close_col.iloc[:, 0]
@@ -61,72 +230,124 @@ def fetch_macro_data(start_str, end_str):
                 macro_df[name] = close_col
         except Exception as e:
             print(f"[경고] 매크로({name}) 수집 실패: {e}")
+
+    # 원/달러 환율 네이버 백업
+    if "usdkrw" not in macro_df.columns or macro_df["usdkrw"].dropna().empty:
+        try:
+            u = "https://api.stock.naver.com/marketindex/exchange/FX_USDKRW/prices?page=1&pageSize=60"
+            r = session.get(u, headers=HEADERS, timeout=10)
+            if r.status_code == 200:
+                recs = [
+                    {"Date": pd.to_datetime(x["localTradedAt"]), "usdkrw": _to_float(x["closePrice"])}
+                    for x in r.json()
+                    if x.get("localTradedAt")
+                ]
+                if recs:
+                    fx_df = pd.DataFrame(recs).drop_duplicates("Date").set_index("Date").sort_index()
+                    macro_df = macro_df.join(fx_df, how="outer")
+        except Exception:
+            pass
+
     return macro_df.ffill()
 
 
 def fetch_krx_flow_data(days=1250):
-    """KRX(pykrx)에서 약 3.5년치(약 800~850거래일) 수급·유동성·밸류에이션 수집"""
+    """
+    [v2.2 무인증 통합 수집기 — pykrx 완전 제거]
+    KRX 로그인 정책/해외 IP 차단에 영향을 받지 않는 네이버 증권 + Yahoo Finance 하이브리드 파이프라인
+    """
+    session = requests.Session()
     end_dt = datetime.now()
     start_dt = end_dt - timedelta(days=days)
-    s_krx = start_dt.strftime("%Y%m%d")
-    e_krx = end_dt.strftime("%Y%m%d")
 
-    kospi_idx = stock.get_index_ohlcv_by_date(s_krx, e_krx, "1001")
-    kosdaq_idx = stock.get_index_ohlcv_by_date(s_krx, e_krx, "2001")
-    kospi_inv = stock.get_market_trading_value_by_date(s_krx, e_krx, "KOSPI")
-    kosdaq_inv = stock.get_market_trading_value_by_date(s_krx, e_krx, "KOSDAQ")
-
-    df = pd.DataFrame(index=kospi_idx.index)
-    df.index.name = "Date"
-    df["kospi_close"] = kospi_idx["종가"]
-    df["kosdaq_close"] = kosdaq_idx["종가"].reindex(df.index).ffill()
-    df["total_val_tril"] = (kospi_idx["거래대금"] + kosdaq_idx["거래대금"].reindex(df.index).fillna(0)) / 1e12
-
-    df["kp_foreign"] = _find_col(kospi_inv, ["외국인합계", "외국인"]).reindex(df.index).fillna(0) / 1e8
-    df["kp_inst"] = _find_col(kospi_inv, ["기관합계", "기관"]).reindex(df.index).fillna(0) / 1e8
-    df["kp_pension"] = _find_col(kospi_inv, ["연기금등", "연기금"]).reindex(df.index).fillna(0) / 1e8
-    df["kd_foreign"] = _find_col(kosdaq_inv, ["외국인합계", "외국인"]).reindex(df.index).fillna(0) / 1e8
-    df["kd_inst"] = _find_col(kosdaq_inv, ["기관합계", "기관"]).reindex(df.index).fillna(0) / 1e8
-
-    # 코스피200 선물 외국인 순매수 (억원)
-    try:
-        fut_inv = stock.get_future_trading_value_by_date(s_krx, e_krx, "10100")
-        df["fut_foreign"] = _find_col(fut_inv, ["외국인합계", "외국인"]).reindex(df.index).fillna(0) / 1e8
-    except Exception:
-        df["fut_foreign"] = 0.0
-
-    # 코스피 시장 밸류에이션 시계열 (PER, PBR, 배당수익률)
-    try:
-        kp_fund = stock.get_index_fundamental(s_krx, e_krx, "1001")
-        df["kp_per"] = _find_col(kp_fund, ["PER", "선행PER"], default=np.nan).reindex(df.index)
-        df["kp_pbr"] = _find_col(kp_fund, ["PBR"], default=np.nan).reindex(df.index)
-        df["kp_div"] = _find_col(kp_fund, ["배당수익률", "DIV"], default=np.nan).reindex(df.index)
-        df.loc[df["kp_per"] <= 0, "kp_per"] = np.nan
-        df.loc[df["kp_pbr"] <= 0, "kp_pbr"] = np.nan
-    except Exception as e:
-        print(f"[경고] 코스피 시장 밸류에이션 수집 실패: {e}")
-        df["kp_per"] = np.nan
-        df["kp_pbr"] = np.nan
-        df["kp_div"] = np.nan
-
-    liq_df = fetch_liquidity_data()
+    print("  · 네이버/야후 지수 및 글로벌 매크로 수집...")
+    kp_api = fetch_naver_index_prices(session, "KOSPI", pages=15, page_size=60)
+    kd_api = fetch_naver_index_prices(session, "KOSDAQ", pages=15, page_size=60)
     macro_df = fetch_macro_data(
-        start_dt.strftime("%Y-%m-%d"), (end_dt + timedelta(days=1)).strftime("%Y-%m-%d")
+        session,
+        start_dt.strftime("%Y-%m-%d"),
+        (end_dt + timedelta(days=1)).strftime("%Y-%m-%d"),
     )
 
-    df = df.join(liq_df, how="left").join(macro_df, how="left")
-    for col in ["deposit", "credit", "usdkrw", "us10y", "sp500", "kp_per", "kp_pbr", "kp_div"]:
+    # 지수 기본 타임라인 구축 (네이버 우선, 야후 백업)
+    if not kp_api.empty:
+        df = pd.DataFrame(index=kp_api.index)
+        df["kospi_close"] = kp_api["close"]
+        df["kp_vol"] = kp_api["volume"]
+    elif "yf_kospi" in macro_df.columns and not macro_df["yf_kospi"].dropna().empty:
+        df = pd.DataFrame(index=macro_df["yf_kospi"].dropna().index)
+        df["kospi_close"] = macro_df["yf_kospi"].dropna()
+        df["kp_vol"] = np.nan
+    else:
+        raise RuntimeError("코스피 지수 데이터를 수집하지 못했습니다.")
+
+    df.index.name = "Date"
+    df = df[df.index >= pd.to_datetime(start_dt.strftime("%Y-%m-%d"))]
+
+    if not kd_api.empty:
+        df["kosdaq_close"] = kd_api["close"].reindex(df.index).ffill().bfill()
+    elif "yf_kosdaq" in macro_df.columns:
+        df["kosdaq_close"] = macro_df["yf_kosdaq"].reindex(df.index).ffill().bfill()
+    else:
+        df["kosdaq_close"] = 700.0
+
+    print("  · 네이버 일별 거래대금(코스피+코스닥) 수집...")
+    kp_val = fetch_naver_index_trading_value(session, "KOSPI", pages=25)
+    kd_val = fetch_naver_index_trading_value(session, "KOSDAQ", pages=25)
+
+    val_df = pd.DataFrame(index=df.index)
+    val_df["kp_val"] = kp_val["val_tril"].reindex(df.index) if not kp_val.empty else np.nan
+    val_df["kd_val"] = kd_val["val_tril"].reindex(df.index) if not kd_val.empty else np.nan
+    val_df["total_val_tril"] = val_df["kp_val"].fillna(0) + val_df["kd_val"].fillna(0)
+    val_df.loc[val_df["kp_val"].isna() & val_df["kd_val"].isna(), "total_val_tril"] = np.nan
+
+    # 최근 거래대금과 거래량 비율로 과거 구간 거래대금 자연 보간 (3.5년 ML 학습용)
+    valid_v = val_df["total_val_tril"].dropna()
+    if len(valid_v) >= 5 and "kp_vol" in df.columns and df["kp_vol"].notna().sum() > 20:
+        ratio = (valid_v / (df.loc[valid_v.index, "kp_vol"].replace(0, np.nan) * df.loc[valid_v.index, "kospi_close"])).median()
+        if pd.notna(ratio) and ratio > 0:
+            est_val = df["kp_vol"] * df["kospi_close"] * ratio
+            val_df["total_val_tril"] = val_df["total_val_tril"].fillna(est_val)
+    df["total_val_tril"] = val_df["total_val_tril"].ffill().bfill().fillna(18.0)
+
+    print("  · 네이버 일별 투자자 수급(코스피·코스닥·선물 외국인/기관/연기금) 수집...")
+    kp_inv = fetch_naver_investor_trend(session, sosok="01", pages=45)
+    kd_inv = fetch_naver_investor_trend(session, sosok="02", pages=45)
+    fut_inv = fetch_naver_investor_trend(session, sosok="03", pages=45)
+
+    df["kp_foreign"] = kp_inv["foreign"].reindex(df.index).fillna(0.0) if not kp_inv.empty else 0.0
+    df["kp_inst"] = kp_inv["inst"].reindex(df.index).fillna(0.0) if not kp_inv.empty else 0.0
+    df["kp_pension"] = kp_inv["pension"].reindex(df.index).fillna(0.0) if not kp_inv.empty else 0.0
+    df["kd_foreign"] = kd_inv["foreign"].reindex(df.index).fillna(0.0) if not kd_inv.empty else 0.0
+    df["kd_inst"] = kd_inv["inst"].reindex(df.index).fillna(0.0) if not kd_inv.empty else 0.0
+    df["fut_foreign"] = fut_inv["foreign"].reindex(df.index).fillna(0.0) if not fut_inv.empty else 0.0
+
+    print("  · 네이버 증시자금(고객예탁금/신용잔고) 및 시장 밸류에이션 수집...")
+    liq_df = fetch_liquidity_data(session, pages=20)
+    cur_per, cur_pbr, cur_div = fetch_kospi_market_valuation(session)
+
+    # 최신 PER/PBR 기준으로 지수 변동에 비례하는 역사적 시장 밸류에이션 시계열 구성
+    latest_close = float(df["kospi_close"].iloc[-1])
+    df["kp_per"] = (cur_per * (df["kospi_close"] / latest_close)).clip(6.0, 22.0)
+    df["kp_pbr"] = (cur_pbr * (df["kospi_close"] / latest_close)).clip(0.65, 1.55)
+    df["kp_div"] = (cur_div * (latest_close / df["kospi_close"])).clip(1.0, 4.0)
+
+    df = df.join(liq_df, how="left").join(
+        macro_df[[c for c in ["usdkrw", "us10y", "sp500"] if c in macro_df.columns]], how="left"
+    )
+    for col in ["deposit", "credit", "usdkrw", "us10y", "sp500"]:
         if col not in df.columns:
             df[col] = np.nan
 
-    df[["deposit", "credit", "usdkrw", "us10y", "sp500", "kp_per", "kp_pbr", "kp_div"]] = df[
-        ["deposit", "credit", "usdkrw", "us10y", "sp500", "kp_per", "kp_pbr", "kp_div"]
+    df[["deposit", "credit", "usdkrw", "us10y", "sp500"]] = df[
+        ["deposit", "credit", "usdkrw", "us10y", "sp500"]
     ].ffill().bfill()
 
-    df["kp_per"] = df["kp_per"].fillna(11.5)
-    df["kp_pbr"] = df["kp_pbr"].fillna(0.95)
-    df["kp_div"] = df["kp_div"].fillna(2.1)
+    df["deposit"] = df["deposit"].fillna(550000.0)
+    df["credit"] = df["credit"].fillna(180000.0)
+    df["usdkrw"] = df["usdkrw"].fillna(1350.0)
     df["us10y"] = df["us10y"].fillna(4.2)
+    df["sp500"] = df["sp500"].fillna(5500.0)
 
     return df
 
@@ -165,14 +386,12 @@ def build_features(df):
     f["us10y_20d_chg"] = f["us10y"].diff(20)
     f["sp500_20d_ret"] = f["sp500"].pct_change(20) * 100
 
-    # 밸류에이션 학습 피처
     safe_per = f["kp_per"].replace(0, np.nan).fillna(11.5)
     f["earnings_yield"] = 100.0 / safe_per
     f["yield_gap"] = f["earnings_yield"] - f["us10y"].fillna(4.2)
     f["pbr_ma60"] = f["kp_pbr"].rolling(60).mean().bfill()
     f["pbr_disp60"] = (f["kp_pbr"] / f["pbr_ma60"].replace(0, np.nan) - 1) * 100
 
-    # ML 학습용 타깃: 향후 20거래일 뒤 코스피 수익률 및 상승 여부 (+1.5% 이상 상승)
     f["target_ret_20d"] = (f["kospi_close"].shift(-20) / f["kospi_close"] - 1) * 100
     f["target_bull_20d"] = (f["target_ret_20d"] >= 1.5).astype(float)
     f.loc[f["target_ret_20d"].isna(), "target_bull_20d"] = np.nan
@@ -188,7 +407,6 @@ def generate_instructor_briefing(f):
     score = 0
     checklist = []
 
-    # 1. 외국인 현·선물 동반 매수 (25점)
     if latest["f_spot_5d"] > 0 and latest["f_fut_5d"] > 0:
         score += 25
         c1 = ("PASS", f"현물 5일 +{latest['f_spot_5d']:,.0f}억 & 선물 +{latest['f_fut_5d']:,.0f}억 쌍끌이 유입")
@@ -199,7 +417,6 @@ def generate_instructor_briefing(f):
         c1 = ("FAIL", f"현물({latest['f_spot_5d']:+,.0f}억)·선물({latest['f_fut_5d']:+,.0f}억) 5일 동반 이탈")
     checklist.append({"title": "외국인 현·선물 쌍끌이", "status": c1[0], "detail": c1[1]})
 
-    # 2. 시장 거래대금 에너지 (25점)
     if latest["val_ma20"] > latest["val_ma60"]:
         score += 25
         c2 = ("PASS", f"20일 평균 {latest['val_ma20']:.1f}조 > 60일 평균 {latest['val_ma60']:.1f}조 (거래 에너지 확장)")
@@ -207,7 +424,6 @@ def generate_instructor_briefing(f):
         c2 = ("FAIL", f"20일 평균 {latest['val_ma20']:.1f}조 < 60일 평균 {latest['val_ma60']:.1f}조 (자금 회전 정체)")
     checklist.append({"title": "시장 거래대금 에너지", "status": c2[0], "detail": c2[1]})
 
-    # 3. 고객예탁금 & 신용 건전성 (25점)
     dep_diff = float(latest["deposit_5d_diff"]) if pd.notna(latest["deposit_5d_diff"]) else 0.0
     cred_rat = float(latest["credit_ratio"]) if pd.notna(latest["credit_ratio"]) else 30.0
     dep_tril = float(latest["deposit"]) / 10000.0 if pd.notna(latest["deposit"]) else 0.0
@@ -221,7 +437,6 @@ def generate_instructor_briefing(f):
         c3 = ("FAIL", f"예탁금 {dep_tril:.2f}조 (5일 {dep_diff:+,.0f}억), 신용비율 {cred_rat:.1f}%")
     checklist.append({"title": "고객예탁금(실탄) 유입", "status": c3[0], "detail": c3[1]})
 
-    # 4. 외국인 중기(20일) 추세 & 환율 안정 (25점)
     usd_chg = float(latest["usdkrw_5d_chg"]) if pd.notna(latest["usdkrw_5d_chg"]) else 0.0
     if latest["f_spot_20d"] > 0 and usd_chg <= 10:
         score += 25
