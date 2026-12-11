@@ -1,7 +1,7 @@
 {
-  "name": "수급 레이더 PRO v2.5 - 등록 즉시 카드 자동표시 앱",
+  "name": "수급 레이더 PRO v2.6 - 4탭 통합 & 저평가 발굴",
   "short_name": "수급레이더PRO",
-  "description": "종목 등록 시 카드 목록에 즉시 표시, 목표PER AI 산출 및 직접 수정 가능",
+  "description": "4개 탭 통합 구조(브리핑·수급차트·적정주가·역사AI) 및 저평가 종목 발굴",
   "start_url": "./index.html",
   "display": "standalone",
   "background_color": "#0b1120",
