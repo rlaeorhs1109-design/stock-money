@@ -114,7 +114,8 @@ def run_self_learning_ml(feat_df, log_path="data/ai_predictions_log.csv"):
     for c in FEATURE_COLS:
         if c not in df.columns:
             df[c] = 0.0
-    df[FEATURE_COLS] = df[FEATURE_COLS].ffill().bfill().fillna(0.0)
+        df[c] = pd.to_numeric(df[c], errors="coerce")
+    df[FEATURE_COLS] = df[FEATURE_COLS].ffill().bfill().fillna(0.0).astype(float)
 
     train_df = df.dropna(subset=["target_bull_20d"])
 
