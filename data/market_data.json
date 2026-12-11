@@ -1,5 +1,5 @@
 {
-  "app_version": "PRO v2.4",
+  "app_version": "PRO v2.5",
   "updated_at": "2026-12-11 16:30 KST",
   "latest_trade_date": "2026-12-11",
   "kpi": {
@@ -411,6 +411,37 @@
         "comment": "현재가가 적정주가 밴드(0.0%) 내에 위치합니다. AI 서버·고부가 패키지 기판 수주 회복과 수급 전환을 체크하세요."
       },
       {
+        "ticker": "003670",
+        "name": "포스코퓨처엠",
+        "sector": "배터리소재",
+        "price": 172500,
+        "chg_pct": -3.1,
+        "eps": 2100,
+        "bps": 52400,
+        "per": 82.1,
+        "pbr": 3.29,
+        "div": 0.2,
+        "roe": 4.0,
+        "target_per": 18.0,
+        "target_per_source": "AI 엔진 임의산출",
+        "weights_pct": {
+          "srim": 45,
+          "per": 35,
+          "pbr": 20
+        },
+        "best_model": "S-RIM",
+        "model_backtest_hit": 73.5,
+        "ai_val_reason": "AI 엔진이 소재 업황·멀티플 기준으로 목표 PER(18.0배)을 산출했습니다. 원하시면 아래 칸에서 직접 수정하세요.",
+        "srim_price": 46800,
+        "per_price": 37800,
+        "pbr_price": 44500,
+        "fair_price": 43400,
+        "upside_pct": -74.8,
+        "grade": "고평가경계",
+        "status": "FAIL",
+        "comment": "단기 주가 멀티플 부담이 큰 구간입니다. 목표 PER을 직접 수정하거나 양극재 수주·실적 개선 추이를 확인하세요."
+      },
+      {
         "ticker": "005380",
         "name": "현대차",
         "sector": "자동차",
@@ -502,68 +533,6 @@
         "best_model": "목표 PER",
         "model_backtest_hit": 81.5,
         "ai_val_reason": "최근 3년 주가 백테스트 결과 '목표 PER' 모델의 회귀 설명력이 가장 높아 AI가 가중치(S-RIM 25% · PER 60% · PBR 15%)를 자동 최적화했습니다."
-      },
-      {
-        "ticker": "105560",
-        "name": "KB금융",
-        "sector": "금융/밸류업",
-        "price": 86500,
-        "chg_pct": -1.4,
-        "eps": 13400,
-        "bps": 146000,
-        "per": 6.46,
-        "pbr": 0.59,
-        "div": 3.8,
-        "roe": 9.2,
-        "target_per": 7.5,
-        "srim_price": 154500,
-        "per_price": 100500,
-        "pbr_price": 158000,
-        "fair_price": 136300,
-        "upside_pct": 57.6,
-        "grade": "초저평가",
-        "status": "PASS",
-        "comment": "적정주가 대비 +57.6% 저평가 구간입니다. 자사주 소각과 안정적 ROE로 방어력과 밸류업 매력이 높습니다.",
-        "target_per_source": "AI 3년 자동학습",
-        "weights_pct": {
-          "srim": 20,
-          "per": 25,
-          "pbr": 55
-        },
-        "best_model": "PBR-ROE",
-        "model_backtest_hit": 83.3,
-        "ai_val_reason": "최근 3년 주가 백테스트 결과 'PBR-ROE' 모델의 회귀 설명력이 가장 높아 AI가 가중치(S-RIM 20% · PER 25% · PBR 55%)를 자동 최적화했습니다."
-      },
-      {
-        "ticker": "035420",
-        "name": "NAVER",
-        "sector": "플랫폼/AI",
-        "price": 198500,
-        "chg_pct": -2.2,
-        "eps": 10900,
-        "bps": 158000,
-        "per": 18.21,
-        "pbr": 1.26,
-        "div": 0.6,
-        "roe": 6.9,
-        "target_per": 20.0,
-        "srim_price": 138400,
-        "per_price": 218000,
-        "pbr_price": 128300,
-        "fair_price": 164200,
-        "upside_pct": -17.3,
-        "grade": "고평가경계",
-        "status": "FAIL",
-        "comment": "현재가가 보수적 자산·S-RIM 적정가치 대비 17.3% 할증 거래 중입니다. AI 수익화 가속 확인 후 접근이 안전합니다.",
-        "target_per_source": "AI 3년 자동학습",
-        "weights_pct": {
-          "srim": 50,
-          "per": 35,
-          "pbr": 15
-        },
-        "best_model": "S-RIM",
-        "model_backtest_hit": 72.1,
-        "ai_val_reason": "최근 3년 주가 백테스트 결과 'S-RIM' 모델의 회귀 설명력이 가장 높아 AI가 가중치(S-RIM 50% · PER 35% · PBR 15%)를 자동 최적화했습니다."
       }
     ]
   }

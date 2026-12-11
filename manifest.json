@@ -1,7 +1,7 @@
 {
-  "name": "수급 레이더 PRO v2.4 - 종목명 자동코드 & AI 목표PER 수정앱",
+  "name": "수급 레이더 PRO v2.5 - 등록 즉시 카드 자동표시 앱",
   "short_name": "수급레이더PRO",
-  "description": "종목명만 입력하면 6자리 코드 자동 검색, 목표PER AI 자동산출 및 직접 수정 가능",
+  "description": "종목 등록 시 카드 목록에 즉시 표시, 목표PER AI 산출 및 직접 수정 가능",
   "start_url": "./index.html",
   "display": "standalone",
   "background_color": "#0b1120",
