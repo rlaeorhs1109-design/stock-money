@@ -10,12 +10,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from engine import build_features, fetch_krx_flow_data, generate_instructor_briefing
 from history_matcher import match_historical_regimes
 from ml_engine import run_self_learning_ml
-from valuation_engine import analyze_watchlist, evaluate_market_valuation
+from valuation_engine import analyze_watchlist, evaluate_market_valuation, scan_ai_undervalued_by_sector
 
 
 def main():
     os.makedirs("data", exist_ok=True)
-    print("▶ [1/5] 3.5년치 KRX 수급·거래대금·시장밸류, 네이버 예탁금, 글로벌 매크로 수집 중...")
+    print("▶ [1/5] 3.5년치 수급·거래대금·시장밸류, 예탁금/신용, 글로벌 매크로 수집 중...")
     raw_df = fetch_krx_flow_data(days=1250)
     feat_df = build_features(raw_df)
     feat_df.to_csv("data/history_features.csv", encoding="utf-8-sig")
@@ -23,11 +23,14 @@ def main():
     print("▶ [2/5] 일타 강사 3단 브리핑 및 4대 유동성 점수 계산 중...")
     briefing = generate_instructor_briefing(feat_df)
 
-    print("▶ [3/5] 시장 밸류에이션 & 종목별 3년 AI 목표PER·가중치 자가학습 적정주가 분석 중...")
+    print("▶ [3/5] 시장 밸류에이션, 관심종목 적정주가 & 상장 전수→섹터별 TOP10 AI 발굴 중...")
     latest_date_str = feat_df.index[-1].strftime("%Y-%m-%d")
     market_val = evaluate_market_valuation(feat_df)
     watchlist_val = analyze_watchlist(
         watchlist_path="data/watchlist.json", latest_trade_date=latest_date_str
+    )
+    sector_top10_pack = scan_ai_undervalued_by_sector(
+        watchlist_path="data/watchlist.json", top_n=10
     )
 
     print("▶ [4/5] 100년 매크로 & 한국 증시 역대 변곡점 유사국면 매칭 중...")
@@ -40,7 +43,7 @@ def main():
     latest = feat_df.iloc[-1]
 
     output = {
-        "app_version": "PRO v2.2",
+        "app_version": "PRO v2.8",
         "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M KST"),
         "latest_trade_date": latest_date_str,
         "kpi": {
@@ -58,6 +61,8 @@ def main():
         "valuation": {
             "market": market_val,
             "stocks": watchlist_val,
+            "ai_undervalued_by_sector": sector_top10_pack,
+            "ai_undervalued": sector_top10_pack["by_sector"].get("all", []),
         },
         "history": history_result,
         "ai_ml": ml_result,
@@ -86,8 +91,8 @@ def main():
         json.dump(output, f, ensure_ascii=False, indent=2)
 
     print(
-        f"\n✅ 완료! ({output['updated_at']}) 수급: {briefing['score']}점 | "
-        f"AI 고신뢰 적중률: {ml_result['high_conf_accuracy']}% (전체 {ml_result['val_accuracy']}%)"
+        f"\n✅ 완료! ({output['updated_at']}) 전수스캔 {sector_top10_pack['scanned_universe_count']}종목 → "
+        f"섹터별 TOP10 생성 완료"
     )
 
 

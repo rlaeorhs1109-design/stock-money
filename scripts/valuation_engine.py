@@ -552,3 +552,243 @@ def analyze_watchlist(watchlist_path="data/watchlist.json", latest_trade_date=No
 
     results.sort(key=lambda x: x["upside_pct"], reverse=True)
     return results
+
+
+
+
+SECTOR_KEYS = ["semi", "battery", "ind", "fin", "bio"]
+SECTOR_LABELS_KO = {
+    "all": "전체 TOP 10",
+    "semi": "반도체·IT·기판",
+    "battery": "2차전지·소재",
+    "ind": "방산·전력·자동차",
+    "fin": "금융·지주·배당",
+    "bio": "바이오·플랫폼·기타",
+}
+
+
+def _classify_sector_bucket(name, sector_text=""):
+    txt = f"{name} {sector_text}".lower()
+    if any(k in txt for k in ["반도체", "하이닉스", "삼성전자", "기판", "pcb", "소부장", "한미반도체", "리노공업", "이수페타시스", "파두", "대덕전자", "db하이텍", "테크윙", "주성"]):
+        return "semi"
+    if any(k in txt for k in ["배터리", "2차전지", "양극재", "음극재", "전해액", "에코프로", "포스코퓨처엠", "lg에너지솔루션", "엘앤에프", "코스모신소재", "리튬", "화학", "소재"]):
+        return "battery"
+    if any(k in txt for k in ["방산", "전력", "변압기", "전선", "원전", "자동차", "기아", "현대차", "한화에어로스페이스", "현대로템", "ls electric", "hd현대일렉트릭", "효성중공업", "두산에너빌리티", "조선", "hd한국조선해양", "한화오션", "해운"]):
+        return "ind"
+    if any(k in txt for k in ["금융", "은행", "증권", "보험", "지주", "kb금융", "신한지주", "하나금융지주", "우리금융지주", "메리츠금융지주", "기업은행", "삼성생명", "삼성화재"]):
+        return "fin"
+    return "bio"
+
+
+def _fetch_all_listed_stage1(session):
+    """
+    [1단계: 코스피·코스닥 상장 전 종목 고속 전수 수집]
+    네이버 금융 시가총액 페이지(sosok=0 코스피, sosok=1 코스닥)에서 전 종목 시세·PER·ROE·시총·거래량을 고속 수집
+    """
+    all_rows = []
+    for sosok, mkt_name in [(0, "KOSPI"), (1, "KOSDAQ")]:
+        for page in range(1, 36):
+            url = f"https://finance.naver.com/sise/sise_market_sum.naver?sosok={sosok}&page={page}"
+            try:
+                res = session.get(url, headers=HEADERS, timeout=10)
+                if res.status_code != 200:
+                    break
+                from bs4 import BeautifulSoup
+                soup = BeautifulSoup(res.text, "html.parser")
+                table = soup.select_one("table.type_2")
+                if not table:
+                    break
+                rows = table.select("tr")
+                page_count = 0
+                for tr in rows:
+                    link = tr.select_one("a.tltle")
+                    if not link:
+                        continue
+                    href = link.get("href", "")
+                    m_code = re.search(r"code=([0-9A-Za-z]{6})", href)
+                    if not m_code:
+                        continue
+                    ticker = m_code.group(1).zfill(6)
+                    name = link.get_text(strip=True)
+
+                    if "스팩" in name or "우" in name[-1:] or "리츠" in name:
+                        continue
+
+                    tds = [td.get_text(strip=True) for td in tr.select("td")]
+                    if len(tds) < 12:
+                        continue
+
+                    price = _to_float(tds[2])
+                    per = _to_float(tds[10])
+                    roe = _to_float(tds[11])
+                    vol = _to_float(tds[9], default=0.0)
+                    cap_억 = _to_float(tds[6], default=0.0)
+
+                    if np.isnan(price) or price <= 0:
+                        continue
+                    if np.isnan(per) or per <= 1.0 or per > 55.0:
+                        continue
+                    if cap_억 < 1500 or vol < 5000:
+                        continue
+
+                    roe_val = roe if (not np.isnan(roe) and -15.0 <= roe <= 45.0) else round(100.0 / per, 1)
+                    val_attract = (15.0 / max(per, 2.0)) * 45.0 + max(0.0, min(35.0, roe_val * 1.4)) + min(20.0, np.log10(max(cap_억, 100.0)) * 3.5)
+
+                    all_rows.append({
+                        "ticker": ticker,
+                        "name": name,
+                        "market": mkt_name,
+                        "sector_key": _classify_sector_bucket(name, mkt_name),
+                        "price": int(round(price)),
+                        "per": round(float(per), 1),
+                        "roe": round(float(roe_val), 1),
+                        "cap_억": cap_억,
+                        "val_attract": round(float(val_attract), 2),
+                    })
+                    page_count += 1
+                if page_count == 0:
+                    break
+            except Exception as e:
+                print(f"[경고] 전종목 1차 스캔({mkt_name} p.{page}) 실패: {e}")
+                break
+
+    dedup = {}
+    for r in all_rows:
+        if r["ticker"] not in dedup:
+            dedup[r["ticker"]] = r
+    return list(dedup.values())
+
+
+def scan_ai_undervalued_by_sector(watchlist_path="data/watchlist.json", req_return_pct=8.5, top_n=10):
+    """
+    [v2.8 상장 전수 1차 스캔 → 섹터별 2차 3년 AI 정밀 학습 → 섹터별 TOP 10 반환]
+    """
+    watchlist_items = []
+    if watchlist_path and os.path.exists(watchlist_path):
+        try:
+            with open(watchlist_path, "r", encoding="utf-8") as f:
+                cfg = json.load(f)
+            req_return_pct = float(cfg.get("required_return_pct", req_return_pct))
+            for s in cfg.get("stocks", []):
+                t = str(s.get("ticker", "")).zfill(6)
+                nm = s.get("name", t)
+                watchlist_items.append({
+                    "ticker": t,
+                    "name": nm,
+                    "sector_key": _classify_sector_bucket(nm, s.get("sector", "")),
+                    "sector_label": s.get("sector", "관심종목"),
+                    "target_per": s.get("target_per", "auto"),
+                    "is_watch": True,
+                })
+        except Exception:
+            pass
+
+    session = requests.Session()
+    print("    · [1단계] 코스피·코스닥 상장 전 종목 밸류에이션 고속 전수 스크리닝...")
+    all_listed = _fetch_all_listed_stage1(session)
+    print(f"    · [1단계 완료] 유효 펀더멘털 상장종목 {len(all_listed)}개 필터링됨")
+
+    selected_map = {}
+    for sk in SECTOR_KEYS:
+        sec_pool = [r for r in all_listed if r["sector_key"] == sk]
+        sec_pool.sort(key=lambda x: x["val_attract"], reverse=True)
+        for r in sec_pool[:12]:
+            selected_map[r["ticker"]] = {
+                "ticker": r["ticker"],
+                "name": r["name"],
+                "sector_key": sk,
+                "sector_label": SECTOR_LABELS_KO.get(sk, sk),
+                "target_per": "auto",
+                "is_watch": False,
+            }
+
+    for w in watchlist_items:
+        selected_map[w["ticker"]] = w
+
+    stage2_targets = list(selected_map.values())
+    print(f"    · [2단계] 섹터별 선발 {len(stage2_targets)}종목 3년 PER·백테스트 가중치 AI 정밀 분석...")
+
+    evaluated = []
+    for item in stage2_targets:
+        ticker = item["ticker"]
+        name = item["name"]
+        sk = item["sector_key"]
+        sec_ko = SECTOR_LABELS_KO.get(sk, "기타")
+        try:
+            info = _fetch_naver_stock_data(session, ticker)
+            price = info["price"]
+            if np.isnan(price) or price <= 0:
+                continue
+            eps = float(info["eps"])
+            bps = float(info["bps"])
+            if eps <= 0 and bps <= 0:
+                continue
+
+            profile = learn_stock_valuation_profile(
+                hist_df=info["hist_df"],
+                annual_pers=info["annual_pers"],
+                user_target_per=item.get("target_per", "auto"),
+                req_return_pct=req_return_pct,
+            )
+            roe_pct = round((eps / bps) * 100.0, 2) if bps > 0 else 0.0
+            roe_clamped = max(-20.0, min(35.0, roe_pct))
+
+            calc = compute_stock_models(
+                price=price,
+                eps=eps,
+                bps=bps,
+                roe_pct=roe_clamped,
+                target_per=profile["target_per"],
+                req_return_pct=req_return_pct,
+                weights=profile["weights"],
+            )
+
+            margin_score = max(-30.0, min(60.0, calc["upside_pct"] * 0.85))
+            roe_bonus = max(-10.0, min(20.0, (roe_clamped - 8.0) * 0.9))
+            bt_bonus = max(0.0, min(20.0, (profile["model_backtest_hit"] - 60.0) * 0.8))
+            smart_score = int(round(max(5.0, min(99.0, 35.0 + margin_score + roe_bonus + bt_bonus))))
+
+            if calc["upside_pct"] >= 25.0 and smart_score >= 70:
+                ai_tag = "AI 강력 저평가"
+            elif calc["upside_pct"] >= 10.0 and smart_score >= 55:
+                ai_tag = "AI 저평가 유망"
+            elif calc["upside_pct"] >= -10.0:
+                ai_tag = "AI 적정 밸류"
+            else:
+                ai_tag = "AI 할증 경계"
+
+            evaluated.append({
+                "ticker": ticker,
+                "name": name,
+                "sector": sec_ko,
+                "sector_key": sk,
+                "price": int(round(price)),
+                "fair_price": calc["fair_price"],
+                "upside_pct": calc["upside_pct"],
+                "roe": round(roe_pct, 1),
+                "per": round(float(info["per"]), 1),
+                "pbr": round(float(info["pbr"]), 2),
+                "target_per": profile["target_per"],
+                "best_model": profile["best_model"],
+                "model_backtest_hit": profile["model_backtest_hit"],
+                "smart_score": smart_score,
+                "ai_tag": ai_tag,
+            })
+        except Exception as e:
+            print(f"[경고] 2차 AI 정밀분석 건너뜀({name}/{ticker}): {e}")
+
+    by_sector = {"all": [], "semi": [], "battery": [], "ind": [], "fin": [], "bio": []}
+    for sk in SECTOR_KEYS:
+        sec_list = [x for x in evaluated if x["sector_key"] == sk]
+        sec_list.sort(key=lambda x: (x["smart_score"], x["upside_pct"]), reverse=True)
+        by_sector[sk] = sec_list[:top_n]
+
+    overall_top = sorted(evaluated, key=lambda x: (x["smart_score"], x["upside_pct"]), reverse=True)
+    by_sector["all"] = overall_top[:top_n]
+
+    return {
+        "scanned_universe_count": len(all_listed),
+        "deep_analyzed_count": len(evaluated),
+        "top_n_per_sector": top_n,
+        "by_sector": by_sector,
+    }
