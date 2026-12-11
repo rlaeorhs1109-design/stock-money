@@ -1,35 +1,48 @@
 import json
 import os
+import sys
 from datetime import datetime
+
+import pandas as pd
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from engine import build_features, fetch_krx_flow_data, generate_instructor_briefing
 from history_matcher import match_historical_regimes
 from ml_engine import run_self_learning_ml
+from valuation_engine import analyze_watchlist, evaluate_market_valuation
 
 
 def main():
     os.makedirs("data", exist_ok=True)
-    print("▶ [1/4] KRX 수급·거래대금, 네이버 예탁금·신용, 글로벌 매크로 수집 중...")
-    raw_df = fetch_krx_flow_data(days=750)
+    print("▶ [1/5] 3.5년치 KRX 수급·거래대금·시장밸류, 네이버 예탁금, 글로벌 매크로 수집 중...")
+    raw_df = fetch_krx_flow_data(days=1250)
     feat_df = build_features(raw_df)
     feat_df.to_csv("data/history_features.csv", encoding="utf-8-sig")
 
-    print("▶ [2/4] 일타 강사 3단 브리핑 및 4대 유동성 점수 계산 중...")
+    print("▶ [2/5] 일타 강사 3단 브리핑 및 4대 유동성 점수 계산 중...")
     briefing = generate_instructor_briefing(feat_df)
 
-    print("▶ [3/4] 100년 매크로 & 한국 증시 역대 변곡점 유사국면 매칭 중...")
+    print("▶ [3/5] 시장 밸류에이션 & 종목별 3년 AI 목표PER·가중치 자가학습 적정주가 분석 중...")
+    latest_date_str = feat_df.index[-1].strftime("%Y-%m-%d")
+    market_val = evaluate_market_valuation(feat_df)
+    watchlist_val = analyze_watchlist(
+        watchlist_path="data/watchlist.json", latest_trade_date=latest_date_str
+    )
+
+    print("▶ [4/5] 100년 매크로 & 한국 증시 역대 변곡점 유사국면 매칭 중...")
     history_result = match_historical_regimes(feat_df)
 
-    print("▶ [4/4] 자가 학습 ML 앙상블 예측 및 오답노트 자동 채점 중...")
+    print("▶ [5/5] 고신뢰 타격 필터 AI 자가학습(수급+밸류 13피처) & 오답노트 채점 중...")
     ml_result = run_self_learning_ml(feat_df, log_path="data/ai_predictions_log.csv")
 
     recent_20 = feat_df.tail(20)
     latest = feat_df.iloc[-1]
 
     output = {
-        "app_version": "PRO v1.0",
+        "app_version": "PRO v2.1",
         "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M KST"),
-        "latest_trade_date": feat_df.index[-1].strftime("%Y-%m-%d"),
+        "latest_trade_date": latest_date_str,
         "kpi": {
             "kospi": round(float(latest["kospi_close"]), 2),
             "kospi_pct": round(float(latest["kospi_pct"]), 2) if not pd.isna(latest["kospi_pct"]) else 0.0,
@@ -42,6 +55,10 @@ def main():
             "total_val_tril": round(float(latest["total_val_tril"]), 2),
         },
         "briefing": briefing,
+        "valuation": {
+            "market": market_val,
+            "stocks": watchlist_val,
+        },
         "history": history_result,
         "ai_ml": ml_result,
         "daily_table": [
@@ -68,9 +85,11 @@ def main():
     with open("data/market_data.json", "w", encoding="utf-8") as f:
         json.dump(output, f, ensure_ascii=False, indent=2)
 
-    print(f"\n✅ 완료! ({output['updated_at']}) 점수: {briefing['score']}점 | AI 20일 상승확률: {ml_result['bull_prob_20d']}%")
+    print(
+        f"\n✅ 완료! ({output['updated_at']}) 수급: {briefing['score']}점 | "
+        f"AI 고신뢰 적중률: {ml_result['high_conf_accuracy']}% (전체 {ml_result['val_accuracy']}%)"
+    )
 
 
 if __name__ == "__main__":
-    import pandas as pd
     main()

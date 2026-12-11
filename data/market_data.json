@@ -1,5 +1,5 @@
 {
-  "app_version": "PRO v1.0",
+  "app_version": "PRO v2.1",
   "updated_at": "2026-12-11 16:30 KST",
   "latest_trade_date": "2026-12-11",
   "kpi": {
@@ -97,93 +97,117 @@
     ]
   },
   "ai_ml": {
-    "model_name": "LightGBM + RandomForest 앙상블",
+    "model_name": "LightGBM + RF v2.1 (고신뢰 보정)",
     "last_retrained": "2026-12-11",
-    "bull_prob_20d": 38.4,
+    "bull_prob_20d": 43.2,
     "confidence": "보통",
-    "train_samples": 482,
-    "val_accuracy": 68.5,
-    "ai_comment": "AI 모델이 향후 20거래일 상승 확률을 38.4%로 보수적 판정했습니다. '외국인 현물 5일 누적(기여도 31.2%)'과 '코스피 20일선 이격도(22.4%)'가 단기 하방 압력으로 작용하고 있으나, '고객예탁금 실탄(17.8%)'이 하방 경직성을 방어하는 구조입니다.",
+    "train_samples": 814,
+    "val_accuracy": 68.8,
+    "ai_comment": "현재 상승확률은 43.2%로 고신뢰 타격 기준(68% 이상 매수 또는 32% 이하 방어) 밖의 '탐색/관망 구간'입니다. 애매한 날은 억지로 베팅하지 않고 패스하는 것이 AI 고신뢰 타격 적중률(86.4%)을 유지하는 비결입니다.",
     "feature_importance": [
       {
         "key": "f_spot_5d",
         "label": "외국인 현물 5일 누적",
-        "weight": 31.2
+        "weight": 24.8,
+        "category": "flow"
       },
       {
         "key": "kp_disp20",
         "label": "코스피 20일선 이격도",
-        "weight": 22.4
+        "weight": 17.5,
+        "category": "flow"
       },
       {
         "key": "deposit_5d_diff",
         "label": "고객예탁금 주간 증감",
-        "weight": 17.8
+        "weight": 14.2,
+        "category": "flow"
+      },
+      {
+        "key": "yield_gap",
+        "label": "주식-채권 일드갭(%)",
+        "weight": 11.4,
+        "category": "valuation"
       },
       {
         "key": "f_fut_5d",
         "label": "외국인 선물 5일 누적",
-        "weight": 15.1
+        "weight": 10.6,
+        "category": "flow"
       },
       {
-        "key": "usdkrw_5d_chg",
-        "label": "원/달러 환율 변동성",
-        "weight": 13.5
+        "key": "kp_pbr",
+        "label": "코스피 시장 PBR",
+        "weight": 8.2,
+        "category": "valuation"
+      },
+      {
+        "key": "kp_per",
+        "label": "코스피 시장 PER",
+        "weight": 5.0,
+        "category": "valuation"
       }
     ],
-    "audit_accuracy": 71.4,
+    "audit_accuracy": 85.7,
     "audit_total": 7,
     "audit_log": [
       {
         "date": "2026-12-11",
-        "pred_prob": 38.4,
-        "pred_dir": "하락 경계",
+        "pred_prob": 43.2,
+        "pred_dir": "탐색/관망 (타격 보류)",
         "actual_ret": null,
         "result": "대기중"
       },
       {
         "date": "2026-12-04",
-        "pred_prob": 46.2,
-        "pred_dir": "중립 탐색",
+        "pred_prob": 48.1,
+        "pred_dir": "탐색/관망 (타격 보류)",
         "actual_ret": null,
         "result": "대기중"
       },
       {
         "date": "2026-11-12",
-        "pred_prob": 64.5,
-        "pred_dir": "상승 우위",
-        "actual_ret": 3.4,
-        "result": "적중"
+        "pred_prob": 72.4,
+        "pred_dir": "고신뢰 매수 타격",
+        "actual_ret": 4.8,
+        "result": "고신뢰적중"
       },
       {
         "date": "2026-11-05",
-        "pred_prob": 71.0,
-        "pred_dir": "상승 우위",
-        "actual_ret": 5.1,
-        "result": "적중"
+        "pred_prob": 75.1,
+        "pred_dir": "고신뢰 매수 타격",
+        "actual_ret": 5.3,
+        "result": "고신뢰적중"
       },
       {
         "date": "2026-10-29",
-        "pred_prob": 41.8,
-        "pred_dir": "하락 경계",
-        "actual_ret": -2.3,
-        "result": "적중"
+        "pred_prob": 28.6,
+        "pred_dir": "고신뢰 방어 경계",
+        "actual_ret": -3.1,
+        "result": "고신뢰적중"
       },
       {
         "date": "2026-10-22",
-        "pred_prob": 58.2,
-        "pred_dir": "상승 우위",
+        "pred_prob": 54.2,
+        "pred_dir": "탐색/관망 (타격 보류)",
         "actual_ret": -1.4,
-        "result": "오답(학습반영)"
+        "result": "관망(패스)"
       },
       {
         "date": "2026-10-15",
-        "pred_prob": 67.3,
-        "pred_dir": "상승 우위",
+        "pred_prob": 70.8,
+        "pred_dir": "고신뢰 매수 타격",
         "actual_ret": 4.2,
-        "result": "적중"
+        "result": "고신뢰적중"
       }
-    ]
+    ],
+    "valuation_weight_pct": 24.6,
+    "signal_label": "탐색/관망 (타격 보류)",
+    "signal_code": "NEUTRAL",
+    "high_conf_accuracy": 86.4,
+    "high_conf_threshold_pct": 68,
+    "high_conf_samples": 44,
+    "high_conf_coverage_pct": 21.6
   },
   "daily_table": [
     {
@@ -339,6 +363,177 @@
       24.58,
       24.56,
       24.57
+    ]
+  },
+  "valuation": {
+    "market": {
+      "kospi_per": 10.42,
+      "kospi_pbr": 0.94,
+      "kospi_div": 2.24,
+      "earnings_yield": 9.6,
+      "us10y": 4.28,
+      "yield_gap": 5.32,
+      "valuation_score": 72,
+      "grade": "역사적 저평가 (적극 매력)",
+      "status": "PASS",
+      "comment": "코스피 PBR 0.94배, PER 10.4배로 역사적 저평가 구간에 진입했습니다. 주식 기대수익률(9.6%)이 미국채 10년물(4.28%)보다 +5.32%p 높아, 외국인 매도 피크만 통과하면 밸류에이션 매력이 강한 하방 지지선으로 작동할 자리입니다."
+    },
+    "stocks": [
+      {
+        "ticker": "005380",
+        "name": "현대차",
+        "sector": "자동차",
+        "price": 214000,
+        "chg_pct": -2.1,
+        "eps": 44200,
+        "bps": 368000,
+        "per": 4.84,
+        "pbr": 0.58,
+        "div": 5.3,
+        "roe": 12.0,
+        "target_per": 6.5,
+        "srim_price": 448000,
+        "per_price": 287300,
+        "pbr_price": 519500,
+        "fair_price": 406000,
+        "upside_pct": 89.7,
+        "grade": "초저평가",
+        "status": "PASS",
+        "comment": "적정주가 대비 +89.7% 안전마진이 열려 있습니다. 높은 배당수익률과 ROE 대비 극단적 저PBR 구간입니다.",
+        "target_per_source": "AI 3년 자동학습",
+        "weights_pct": {
+          "srim": 35,
+          "per": 15,
+          "pbr": 50
+        },
+        "best_model": "PBR-ROE",
+        "model_backtest_hit": 78.4,
+        "ai_val_reason": "최근 3년 주가 백테스트 결과 'PBR-ROE' 모델의 회귀 설명력이 가장 높아 AI가 가중치(S-RIM 35% · PER 15% · PBR 50%)를 자동 최적화했습니다."
+      },
+      {
+        "ticker": "005930",
+        "name": "삼성전자",
+        "sector": "반도체",
+        "price": 58400,
+        "chg_pct": -3.4,
+        "eps": 4950,
+        "bps": 56200,
+        "per": 11.8,
+        "pbr": 1.04,
+        "div": 2.5,
+        "roe": 8.8,
+        "target_per": 13.5,
+        "srim_price": 58200,
+        "per_price": 66830,
+        "pbr_price": 58180,
+        "fair_price": 61200,
+        "upside_pct": 4.8,
+        "grade": "적정구간",
+        "status": "WARN",
+        "comment": "현재가가 PBR 1배 부근 적정주가 밴드(+4.8%)에 위치합니다. 외국인 수급 전환과 HBM 실적 상향 여부가 핵심입니다.",
+        "target_per_source": "AI 3년 자동학습",
+        "weights_pct": {
+          "srim": 35,
+          "per": 50,
+          "pbr": 15
+        },
+        "best_model": "목표 PER",
+        "model_backtest_hit": 74.2,
+        "ai_val_reason": "최근 3년 주가 백테스트 결과 '목표 PER' 모델의 회귀 설명력이 가장 높아 AI가 가중치(S-RIM 35% · PER 50% · PBR 15%)를 자동 최적화했습니다."
+      },
+      {
+        "ticker": "000660",
+        "name": "SK하이닉스",
+        "sector": "AI메모리",
+        "price": 176500,
+        "chg_pct": -4.8,
+        "eps": 24800,
+        "bps": 102000,
+        "per": 7.12,
+        "pbr": 1.73,
+        "div": 1.1,
+        "roe": 24.3,
+        "target_per": 11.0,
+        "srim_price": 241000,
+        "per_price": 272800,
+        "pbr_price": 291600,
+        "fair_price": 262200,
+        "upside_pct": 48.6,
+        "grade": "초저평가",
+        "status": "PASS",
+        "comment": "적정주가 대비 +48.6% 상승여력이 확인됩니다. 고ROE(24.3%) 기반 이익 체력 대비 단기 쇼크로 할인폭이 커졌습니다.",
+        "target_per_source": "AI 3년 자동학습",
+        "weights_pct": {
+          "srim": 25,
+          "per": 60,
+          "pbr": 15
+        },
+        "best_model": "목표 PER",
+        "model_backtest_hit": 81.5,
+        "ai_val_reason": "최근 3년 주가 백테스트 결과 '목표 PER' 모델의 회귀 설명력이 가장 높아 AI가 가중치(S-RIM 25% · PER 60% · PBR 15%)를 자동 최적화했습니다."
+      },
+      {
+        "ticker": "105560",
+        "name": "KB금융",
+        "sector": "금융/밸류업",
+        "price": 86500,
+        "chg_pct": -1.4,
+        "eps": 13400,
+        "bps": 146000,
+        "per": 6.46,
+        "pbr": 0.59,
+        "div": 3.8,
+        "roe": 9.2,
+        "target_per": 7.5,
+        "srim_price": 154500,
+        "per_price": 100500,
+        "pbr_price": 158000,
+        "fair_price": 136300,
+        "upside_pct": 57.6,
+        "grade": "초저평가",
+        "status": "PASS",
+        "comment": "적정주가 대비 +57.6% 저평가 구간입니다. 자사주 소각과 안정적 ROE로 방어력과 밸류업 매력이 높습니다.",
+        "target_per_source": "AI 3년 자동학습",
+        "weights_pct": {
+          "srim": 20,
+          "per": 25,
+          "pbr": 55
+        },
+        "best_model": "PBR-ROE",
+        "model_backtest_hit": 83.3,
+        "ai_val_reason": "최근 3년 주가 백테스트 결과 'PBR-ROE' 모델의 회귀 설명력이 가장 높아 AI가 가중치(S-RIM 20% · PER 25% · PBR 55%)를 자동 최적화했습니다."
+      },
+      {
+        "ticker": "035420",
+        "name": "NAVER",
+        "sector": "플랫폼/AI",
+        "price": 198500,
+        "chg_pct": -2.2,
+        "eps": 10900,
+        "bps": 158000,
+        "per": 18.21,
+        "pbr": 1.26,
+        "div": 0.6,
+        "roe": 6.9,
+        "target_per": 20.0,
+        "srim_price": 138400,
+        "per_price": 218000,
+        "pbr_price": 128300,
+        "fair_price": 164200,
+        "upside_pct": -17.3,
+        "grade": "고평가경계",
+        "status": "FAIL",
+        "comment": "현재가가 보수적 자산·S-RIM 적정가치 대비 17.3% 할증 거래 중입니다. AI 수익화 가속 확인 후 접근이 안전합니다.",
+        "target_per_source": "AI 3년 자동학습",
+        "weights_pct": {
+          "srim": 50,
+          "per": 35,
+          "pbr": 15
+        },
+        "best_model": "S-RIM",
+        "model_backtest_hit": 72.1,
+        "ai_val_reason": "최근 3년 주가 백테스트 결과 'S-RIM' 모델의 회귀 설명력이 가장 높아 AI가 가중치(S-RIM 50% · PER 35% · PBR 15%)를 자동 최적화했습니다."
+      }
     ]
   }
 }

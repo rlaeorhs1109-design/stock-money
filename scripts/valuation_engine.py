@@ -1,0 +1,417 @@
+import json
+import os
+import warnings
+from datetime import datetime, timedelta
+
+import numpy as np
+import pandas as pd
+from pykrx import stock
+
+warnings.filterwarnings("ignore")
+
+DEFAULT_WEIGHTS = (0.45, 0.35, 0.20)  # (S-RIM, PER, PBR-ROE)
+
+# AI가 종목별 백테스트로 탐색할 가중치 조합 후보 (합계 1.0)
+WEIGHT_CANDIDATES = [
+    (0.45, 0.35, 0.20),
+    (0.60, 0.25, 0.15),
+    (0.25, 0.60, 0.15),
+    (0.20, 0.25, 0.55),
+    (0.35, 0.50, 0.15),
+    (0.35, 0.15, 0.50),
+    (0.50, 0.15, 0.35),
+    (0.15, 0.45, 0.40),
+]
+
+
+def evaluate_market_valuation(feat_df):
+    """코스피 시장 전체 밸류에이션(PER, PBR, 배당수익률, 주식-채권 일드갭) 진단"""
+    latest = feat_df.iloc[-1]
+    per = round(float(latest.get("kp_per", 11.5)), 2)
+    pbr = round(float(latest.get("kp_pbr", 0.95)), 2)
+    div = round(float(latest.get("kp_div", 2.1)), 2)
+    us10y = round(float(latest.get("us10y", 4.2)), 2)
+    ey = round(100.0 / per, 2) if per > 0 else 8.5
+    yg = round(ey - us10y, 2)
+
+    val_score = 50
+    if pbr <= 0.88:
+        val_score += 25
+    elif pbr <= 0.98:
+        val_score += 12
+    elif pbr >= 1.15:
+        val_score -= 18
+
+    if per <= 9.5:
+        val_score += 15
+    elif per <= 11.5:
+        val_score += 5
+    elif per >= 14.0:
+        val_score -= 15
+
+    if yg >= 4.5:
+        val_score += 10
+    elif yg <= 2.5:
+        val_score -= 12
+
+    val_score = int(max(10, min(95, val_score)))
+
+    if val_score >= 70:
+        grade = "역사적 저평가 (적극 매력)"
+        status = "PASS"
+        comment = (
+            f"코스피 PBR {pbr:.2f}배, PER {per:.1f}배로 역사적 하단(바겐세일) 구간입니다. "
+            f"주식 기대수익률({ey:.1f}%)이 미국채 10년물({us10y:.2f}%)보다 +{yg:.2f}%p 높아, "
+            f"수급만 돌아오면 밸류에이션 매력으로 강한 복원력이 작동하는 자리입니다."
+        )
+    elif val_score >= 45:
+        grade = "적정 밸류에이션 (실적 장세)"
+        status = "WARN"
+        comment = (
+            f"코스피 PBR {pbr:.2f}배, PER {per:.1f}배, 일드갭 {yg:+.2f}%p로 역사적 중립 밴드입니다. "
+            f"지수 전체가 싸서 오르기보다 이익 성장률이 뚜렷한 저평가 주도주로 압축해야 수익이 납니다."
+        )
+    else:
+        grade = "밸류에이션 부담 (과열 경계)"
+        status = "FAIL"
+        comment = (
+            f"코스피 PBR {pbr:.2f}배, PER {per:.1f}배, 일드갭 {yg:+.2f}%p로 금리 대비 주식 매력이 다소 낮아졌습니다. "
+            f"추격 매수를 자제하고 확실한 안전마진이 확보된 종목만 선별하세요."
+        )
+
+    return {
+        "kospi_per": per,
+        "kospi_pbr": pbr,
+        "kospi_div": div,
+        "earnings_yield": ey,
+        "us10y": us10y,
+        "yield_gap": yg,
+        "valuation_score": val_score,
+        "grade": grade,
+        "status": status,
+        "comment": comment,
+    }
+
+
+def _single_model_values(eps, bps, roe_pct, target_per, req_return_pct=8.5):
+    """3대 적정주가 모델(S-RIM, 목표PER, PBR-ROE) 개별 산출"""
+    r = max(4.0, float(req_return_pct)) / 100.0
+    roe = float(roe_pct) / 100.0
+    w = 0.8
+
+    if bps > 0:
+        srim_neutral = bps + bps * (roe - r) / r if roe > r else bps * (1 + (roe - r) / (r * 1.5))
+        srim_conservative = bps + bps * (roe - r) * w / (1.0 + r - w)
+        srim_val = max(bps * 0.45, (srim_neutral + srim_conservative) / 2.0)
+    else:
+        srim_val = 0.0
+
+    per_val = eps * target_per if eps > 0 else 0.0
+
+    if bps > 0 and roe > 0:
+        fair_pbr = max(0.5, min(3.5, roe / r))
+        pbr_val = bps * fair_pbr
+    elif bps > 0:
+        pbr_val = bps * 0.7
+    else:
+        pbr_val = 0.0
+
+    return float(srim_val), float(per_val), float(pbr_val)
+
+
+def learn_stock_valuation_profile(hist_df, user_target_per="auto", req_return_pct=8.5):
+    """
+    [v2.1 AI 자가학습 밸류에이션 튜너]
+    1) 최근 3년 실제 거래 PER 시계열에서 이상치(상·하위 10%, 음수/극단값)를 제거한 '역사적 중앙값 PER' 자동 학습
+    2) 과거 월간/격주 스냅샷을 기반으로 60거래일 뒤 실제 주가 방향 회귀력 및 오차를 백테스트하여
+       종목별로 가장 잘 맞는 3대 모델 가중치(S-RIM, PER, PBR-ROE) 자동 최적화
+    """
+    # 1. 목표 PER 자동 학습 (또는 사용자 지정 유지)
+    per_source = "AI 3년 자동학습"
+    auto_per = 12.0
+
+    if hist_df is not None and not hist_df.empty and "PER" in hist_df.columns:
+        valid_pers = hist_df["PER"][(hist_df["PER"] >= 2.5) & (hist_df["PER"] <= 60.0)].dropna()
+        if len(valid_pers) >= 20:
+            q10, q90 = valid_pers.quantile(0.10), valid_pers.quantile(0.90)
+            trimmed = valid_pers[(valid_pers >= q10) & (valid_pers <= q90)]
+            if len(trimmed) > 0:
+                auto_per = round(float(trimmed.median()), 1)
+
+    if isinstance(user_target_per, (int, float)) and float(user_target_per) > 0:
+        target_per = round(float(user_target_per), 1)
+        per_source = f"사용자 지정 (AI 3년 중앙값 {auto_per}x)"
+    else:
+        target_per = auto_per
+
+    # 2. 과거 백테스트로 종목별 3대 모델 가중치 자동 학습
+    best_weights = DEFAULT_WEIGHTS
+    best_hit_rate = 68.0
+    learned_flag = False
+
+    if (
+        hist_df is not None
+        and len(hist_df) >= 120
+        and all(c in hist_df.columns for c in ["종가", "EPS", "BPS"])
+    ):
+        df = hist_df[["종가", "EPS", "BPS"]].dropna().copy()
+        df["fut_price_60d"] = df["종가"].shift(-60)
+        df = df.dropna(subset=["fut_price_60d"])
+        # 격주(10거래일) 샘플링으로 노이즈 축소 및 속도 향상
+        eval_df = df.iloc[::10]
+
+        if len(eval_df) >= 12:
+            srim_arr, per_arr, pbr_arr = [], [], []
+            cur_p = eval_df["종가"].values.astype(float)
+            fut_p = eval_df["fut_price_60d"].values.astype(float)
+            actual_ret = (fut_p / np.maximum(cur_p, 1.0)) - 1.0
+
+            for _, row in eval_df.iterrows():
+                eps_i = float(row["EPS"])
+                bps_i = float(row["BPS"])
+                roe_i = max(-20.0, min(35.0, (eps_i / bps_i) * 100.0)) if bps_i > 0 else 8.0
+                sv, pv, bv = _single_model_values(eps_i, bps_i, roe_i, target_per, req_return_pct)
+                srim_arr.append(sv if sv > 0 else row["종가"])
+                per_arr.append(pv if pv > 0 else row["종가"])
+                pbr_arr.append(bv if bv > 0 else row["종가"])
+
+            srim_arr = np.array(srim_arr)
+            per_arr = np.array(per_arr)
+            pbr_arr = np.array(pbr_arr)
+
+            best_obj = -1e9
+            for w_s, w_p, w_b in WEIGHT_CANDIDATES:
+                fv = w_s * srim_arr + w_p * per_arr + w_b * pbr_arr
+                pred_gap = (fv / np.maximum(cur_p, 1.0)) - 1.0
+
+                # 방향 회귀 적중률: 저평가(+5% 이상) -> 상승 또는 고평가(-5% 이하) -> 하락
+                sig_mask = np.abs(pred_gap) >= 0.05
+                if sig_mask.sum() >= 5:
+                    dir_hits = np.mean(
+                        ((pred_gap[sig_mask] > 0) & (actual_ret[sig_mask] > 0))
+                        | ((pred_gap[sig_mask] < 0) & (actual_ret[sig_mask] < 0))
+                    )
+                else:
+                    dir_hits = np.mean(np.sign(pred_gap) == np.sign(actual_ret))
+
+                # 미래 주가와의 상대 오차(MAPE 유사)가 작을수록 가점
+                rel_err = float(np.mean(np.abs(np.log(np.maximum(fv, 1.0) / np.maximum(fut_p, 1.0)))))
+                obj = float(dir_hits) * 1.0 - rel_err * 0.45
+
+                if obj > best_obj:
+                    best_obj = obj
+                    best_weights = (w_s, w_p, w_b)
+                    best_hit_rate = round(float(dir_hits) * 100.0, 1)
+                    learned_flag = True
+
+    w_s, w_p, w_b = best_weights
+    names = ["S-RIM", "목표 PER", "PBR-ROE"]
+    top_idx = int(np.argmax([w_s, w_p, w_b]))
+    best_model = names[top_idx]
+
+    weights_pct = {
+        "srim": int(round(w_s * 100)),
+        "per": int(round(w_p * 100)),
+        "pbr": int(round(w_b * 100)),
+    }
+
+    if learned_flag:
+        ai_reason = (
+            f"최근 3년 주가 백테스트 결과 '{best_model}' 모델의 회귀 설명력이 가장 높아 "
+            f"AI가 가중치(S-RIM {weights_pct['srim']}% · PER {weights_pct['per']}% · PBR {weights_pct['pbr']}%)를 자동 최적화했습니다."
+        )
+    else:
+        ai_reason = (
+            f"표준 3대 모델 균형 가중치(S-RIM {weights_pct['srim']}% · PER {weights_pct['per']}% · PBR {weights_pct['pbr']}%)를 적용했습니다."
+        )
+
+    return {
+        "target_per": target_per,
+        "auto_median_per": auto_per,
+        "target_per_source": per_source,
+        "weights": best_weights,
+        "weights_pct": weights_pct,
+        "best_model": best_model,
+        "model_backtest_hit": best_hit_rate,
+        "ai_val_reason": ai_reason,
+    }
+
+
+def compute_stock_models(
+    price,
+    eps,
+    bps,
+    roe_pct,
+    target_per,
+    req_return_pct=8.5,
+    weights=DEFAULT_WEIGHTS,
+):
+    """3대 적정주가 모델 통합 산출 (AI 학습 가중치 반영)"""
+    srim_val, per_val, pbr_val = _single_model_values(
+        eps=eps, bps=bps, roe_pct=roe_pct, target_per=target_per, req_return_pct=req_return_pct
+    )
+
+    w_s, w_p, w_b = weights
+    valid_vals = []
+    if srim_val > 0:
+        valid_vals.append((srim_val, w_s))
+    if per_val > 0:
+        valid_vals.append((per_val, w_p))
+    if pbr_val > 0:
+        valid_vals.append((pbr_val, w_b))
+
+    if valid_vals:
+        w_sum = sum(wt for _, wt in valid_vals)
+        fair_price = sum(v * wt for v, wt in valid_vals) / w_sum
+    else:
+        fair_price = price
+
+    fair_price = round(fair_price, -1) if fair_price >= 1000 else round(fair_price, 0)
+    upside_pct = round(((fair_price / price) - 1.0) * 100.0, 1) if price > 0 else 0.0
+
+    if eps <= 0:
+        grade = "적자주의"
+        status = "FAIL"
+        comment = "최근 순이익(EPS)이 적자 구간입니다. 흑자전환 가시성이나 자산가치(BPS) 지지 여부를 먼저 확인하세요."
+    elif upside_pct >= 25.0:
+        grade = "초저평가"
+        status = "PASS"
+        comment = f"AI 튜닝 적정주가 대비 +{upside_pct:.1f}% 안전마진이 열려 있습니다. 외국인 수급 전환 시 강한 리레이팅 후보입니다."
+    elif upside_pct >= 10.0:
+        grade = "저평가"
+        status = "PASS"
+        comment = f"적정가치 대비 +{upside_pct:.1f}% 상승여력이 확보된 구간입니다. 분할 매수로 접근하기 유리합니다."
+    elif upside_pct >= -10.0:
+        grade = "적정구간"
+        status = "WARN"
+        comment = f"현재가가 적정주가 밴드({upside_pct:+.1f}%) 내에 위치합니다. 실적 상향(컨센서스 개선) 여부를 체크하세요."
+    else:
+        grade = "고평가경계"
+        status = "FAIL"
+        comment = f"현재가가 적정주가 대비 {abs(upside_pct):.1f}% 할증 거래 중입니다. 신규 추격보다 조정 시 접근이 안전합니다."
+
+    return {
+        "srim_price": int(round(srim_val, -1)) if srim_val > 0 else None,
+        "per_price": int(round(per_val, -1)) if per_val > 0 else None,
+        "pbr_price": int(round(pbr_val, -1)) if pbr_val > 0 else None,
+        "fair_price": int(fair_price),
+        "upside_pct": upside_pct,
+        "grade": grade,
+        "status": status,
+        "comment": comment,
+    }
+
+
+def _fetch_ticker_3yr_history(ticker, end_dt):
+    """단일 종목의 최근 3년 주가 + 펀더멘털(PER/EPS/BPS) 시계열 수집"""
+    s_str = (end_dt - timedelta(days=1100)).strftime("%Y%m%d")
+    e_str = end_dt.strftime("%Y%m%d")
+    try:
+        ohlcv = stock.get_market_ohlcv_by_date(s_str, e_str, ticker)
+        fund = stock.get_market_fundamental_by_date(s_str, e_str, ticker)
+        if ohlcv is None or ohlcv.empty or fund is None or fund.empty:
+            return pd.DataFrame()
+        merged = ohlcv[["종가"]].join(fund[["BPS", "PER", "PBR", "EPS", "DIV"]], how="inner")
+        return merged.sort_index()
+    except Exception:
+        return pd.DataFrame()
+
+
+def analyze_watchlist(watchlist_path="data/watchlist.json", latest_trade_date=None):
+    """watchlist.json 종목들의 최신 재무/주가 + 3년 AI 목표PER·모델 가중치 자가학습 실행"""
+    if not os.path.exists(watchlist_path):
+        return []
+
+    with open(watchlist_path, "r", encoding="utf-8") as f:
+        cfg = json.load(f)
+
+    req_ret = float(cfg.get("required_return_pct", 8.5))
+    items = cfg.get("stocks", [])
+    if not items:
+        return []
+
+    base_dt = datetime.strptime(latest_trade_date, "%Y-%m-%d") if latest_trade_date else datetime.now()
+    fund_all = pd.DataFrame()
+    ohlcv_all = pd.DataFrame()
+
+    for offset in range(0, 7):
+        d_str = (base_dt - timedelta(days=offset)).strftime("%Y%m%d")
+        try:
+            f_tmp = stock.get_market_fundamental(d_str, market="ALL")
+            o_tmp = stock.get_market_ohlcv(d_str, market="ALL")
+            if f_tmp is not None and not f_tmp.empty and o_tmp is not None and not o_tmp.empty:
+                if (o_tmp["종가"] > 0).any():
+                    fund_all = f_tmp
+                    ohlcv_all = o_tmp
+                    break
+        except Exception:
+            continue
+
+    results = []
+    for s in items:
+        ticker = str(s["ticker"]).zfill(6)
+        name = s.get("name", ticker)
+        sector = s.get("sector", "국내주식")
+        user_tper = s.get("target_per", "auto")
+
+        try:
+            if ticker in ohlcv_all.index and ticker in fund_all.index:
+                price = float(ohlcv_all.loc[ticker, "종가"])
+                chg_pct = float(ohlcv_all.loc[ticker, "등락률"]) if "등락률" in ohlcv_all.columns else 0.0
+                bps = float(fund_all.loc[ticker, "BPS"])
+                eps = float(fund_all.loc[ticker, "EPS"])
+                cur_per = float(fund_all.loc[ticker, "PER"])
+                cur_pbr = float(fund_all.loc[ticker, "PBR"])
+                cur_div = float(fund_all.loc[ticker, "DIV"])
+            else:
+                continue
+
+            if price <= 0:
+                continue
+
+            # 3년 시계열 기반 AI 목표 PER & 모델 가중치 자동 학습
+            hist_df = _fetch_ticker_3yr_history(ticker, base_dt)
+            profile = learn_stock_valuation_profile(
+                hist_df=hist_df, user_target_per=user_tper, req_return_pct=req_ret
+            )
+
+            roe_pct = round((eps / bps) * 100.0, 2) if bps > 0 else 0.0
+            roe_clamped = max(-20.0, min(35.0, roe_pct))
+
+            calc = compute_stock_models(
+                price=price,
+                eps=eps,
+                bps=bps,
+                roe_pct=roe_clamped,
+                target_per=profile["target_per"],
+                req_return_pct=req_ret,
+                weights=profile["weights"],
+            )
+
+            results.append(
+                {
+                    "ticker": ticker,
+                    "name": name,
+                    "sector": sector,
+                    "price": int(round(price)),
+                    "chg_pct": round(chg_pct, 2),
+                    "eps": int(round(eps)),
+                    "bps": int(round(bps)),
+                    "per": round(cur_per, 2),
+                    "pbr": round(cur_pbr, 2),
+                    "div": round(cur_div, 2),
+                    "roe": round(roe_pct, 1),
+                    "target_per": profile["target_per"],
+                    "target_per_source": profile["target_per_source"],
+                    "weights_pct": profile["weights_pct"],
+                    "best_model": profile["best_model"],
+                    "model_backtest_hit": profile["model_backtest_hit"],
+                    "ai_val_reason": profile["ai_val_reason"],
+                    **calc,
+                }
+            )
+        except Exception as e:
+            print(f"[경고] 종목({name}/{ticker}) 적정주가 계산 건너뜀: {e}")
+
+    results.sort(key=lambda x: x["upside_pct"], reverse=True)
+    return results

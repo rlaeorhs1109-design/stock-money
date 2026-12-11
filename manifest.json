@@ -1,7 +1,7 @@
 {
-  "name": "수급 레이더 PRO - 일타강사 & AI 유동성 앱",
+  "name": "수급 레이더 PRO v2.1 - 고신뢰 AI·적정주가 통합앱",
   "short_name": "수급레이더PRO",
-  "description": "외국인 현·선물 수급, 대세상승 유동성 판독, 100년 역사 비교, AI 자가학습 분석 미니앱",
+  "description": "외국인 수급, 대세상승 유동성 판독, AI 자가학습 적정주가(S-RIM/PER/PBR), 100년 역사 비교, 고신뢰 타격 AI 오답노트",
   "start_url": "./index.html",
   "display": "standalone",
   "background_color": "#0b1120",

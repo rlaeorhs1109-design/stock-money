@@ -12,18 +12,20 @@ from pykrx import stock
 warnings.filterwarnings("ignore")
 
 
-def _find_col(df, candidates):
+def _find_col(df, candidates, default=0.0):
+    if df is None or df.empty:
+        return pd.Series(dtype=float)
     for c in candidates:
         if c in df.columns:
             return df[c]
-    return pd.Series(0.0, index=df.index)
+    return pd.Series(default, index=df.index)
 
 
 def fetch_liquidity_data():
-    """네이버 금융 증시자금동향에서 고객예탁금 및 신용잔고 추이 수집 (최근 3페이지)"""
+    """네이버 금융 증시자금동향에서 고객예탁금 및 신용잔고 추이 수집 (최근 10페이지)"""
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
     records = []
-    for page in range(1, 5):
+    for page in range(1, 11):
         url = f"https://finance.naver.com/sise/sise_deposit.naver?&page={page}"
         try:
             res = requests.get(url, headers=headers, timeout=10)
@@ -62,8 +64,8 @@ def fetch_macro_data(start_str, end_str):
     return macro_df.ffill()
 
 
-def fetch_krx_flow_data(days=750):
-    """KRX(pykrx)에서 코스피·코스닥 수급(외국인/기관/연기금), 지수, 거래대금, 선물 수급 수집"""
+def fetch_krx_flow_data(days=1250):
+    """KRX(pykrx)에서 약 3.5년치(약 800~850거래일) 수급·유동성·밸류에이션 수집"""
     end_dt = datetime.now()
     start_dt = end_dt - timedelta(days=days)
     s_krx = start_dt.strftime("%Y%m%d")
@@ -93,24 +95,44 @@ def fetch_krx_flow_data(days=750):
     except Exception:
         df["fut_foreign"] = 0.0
 
+    # 코스피 시장 밸류에이션 시계열 (PER, PBR, 배당수익률)
+    try:
+        kp_fund = stock.get_index_fundamental(s_krx, e_krx, "1001")
+        df["kp_per"] = _find_col(kp_fund, ["PER", "선행PER"], default=np.nan).reindex(df.index)
+        df["kp_pbr"] = _find_col(kp_fund, ["PBR"], default=np.nan).reindex(df.index)
+        df["kp_div"] = _find_col(kp_fund, ["배당수익률", "DIV"], default=np.nan).reindex(df.index)
+        df.loc[df["kp_per"] <= 0, "kp_per"] = np.nan
+        df.loc[df["kp_pbr"] <= 0, "kp_pbr"] = np.nan
+    except Exception as e:
+        print(f"[경고] 코스피 시장 밸류에이션 수집 실패: {e}")
+        df["kp_per"] = np.nan
+        df["kp_pbr"] = np.nan
+        df["kp_div"] = np.nan
+
     liq_df = fetch_liquidity_data()
     macro_df = fetch_macro_data(
         start_dt.strftime("%Y-%m-%d"), (end_dt + timedelta(days=1)).strftime("%Y-%m-%d")
     )
 
     df = df.join(liq_df, how="left").join(macro_df, how="left")
-    for col in ["deposit", "credit", "usdkrw", "us10y", "sp500"]:
+    for col in ["deposit", "credit", "usdkrw", "us10y", "sp500", "kp_per", "kp_pbr", "kp_div"]:
         if col not in df.columns:
             df[col] = np.nan
-    df[["deposit", "credit", "usdkrw", "us10y", "sp500"]] = df[
-        ["deposit", "credit", "usdkrw", "us10y", "sp500"]
+
+    df[["deposit", "credit", "usdkrw", "us10y", "sp500", "kp_per", "kp_pbr", "kp_div"]] = df[
+        ["deposit", "credit", "usdkrw", "us10y", "sp500", "kp_per", "kp_pbr", "kp_div"]
     ].ffill().bfill()
+
+    df["kp_per"] = df["kp_per"].fillna(11.5)
+    df["kp_pbr"] = df["kp_pbr"].fillna(0.95)
+    df["kp_div"] = df["kp_div"].fillna(2.1)
+    df["us10y"] = df["us10y"].fillna(4.2)
 
     return df
 
 
 def build_features(df):
-    """시계열 파생 변수 생성 (1~3단계 공용)"""
+    """시계열 파생 변수 생성 (수급 + 유동성 + 매크로 + 밸류에이션 피처)"""
     f = df.copy()
     f["kospi_pct"] = f["kospi_close"].pct_change() * 100
     f["kosdaq_pct"] = f["kosdaq_close"].pct_change() * 100
@@ -143,9 +165,16 @@ def build_features(df):
     f["us10y_20d_chg"] = f["us10y"].diff(20)
     f["sp500_20d_ret"] = f["sp500"].pct_change(20) * 100
 
-    # ML 학습용 타깃: 향후 20거래일 뒤 코스피 수익률 및 상승 여부 (+2% 이상)
+    # 밸류에이션 학습 피처
+    safe_per = f["kp_per"].replace(0, np.nan).fillna(11.5)
+    f["earnings_yield"] = 100.0 / safe_per
+    f["yield_gap"] = f["earnings_yield"] - f["us10y"].fillna(4.2)
+    f["pbr_ma60"] = f["kp_pbr"].rolling(60).mean().bfill()
+    f["pbr_disp60"] = (f["kp_pbr"] / f["pbr_ma60"].replace(0, np.nan) - 1) * 100
+
+    # ML 학습용 타깃: 향후 20거래일 뒤 코스피 수익률 및 상승 여부 (+1.5% 이상 상승)
     f["target_ret_20d"] = (f["kospi_close"].shift(-20) / f["kospi_close"] - 1) * 100
-    f["target_bull_20d"] = (f["target_ret_20d"] >= 2.0).astype(float)
+    f["target_bull_20d"] = (f["target_ret_20d"] >= 1.5).astype(float)
     f.loc[f["target_ret_20d"].isna(), "target_bull_20d"] = np.nan
 
     return f
@@ -204,7 +233,6 @@ def generate_instructor_briefing(f):
         c4 = ("FAIL", f"외국인 20일 누적 {latest['f_spot_20d']:+,.0f}억 순매도 / 환율 {usd_chg:+.1f}원")
     checklist.append({"title": "외국인 중기 추세 & 환율", "status": c4[0], "detail": c4[1]})
 
-    # 일타 강사 [오늘 상황]
     kp_f = float(latest["kp_foreign"])
     kd_f = float(latest["kd_foreign"])
     fut_f = float(latest["fut_foreign"])
@@ -235,7 +263,6 @@ def generate_instructor_briefing(f):
             f"선물 {fut_f:+,.0f}억을 기록했습니다. 메이저 주체들이 방향성을 탐색하며 힘겨루기하는 구간입니다."
         )
 
-    # 일타 강사 [이번 주 흐름]
     w_spot = float(latest["f_spot_5d"])
     w_fut = float(latest["f_fut_5d"])
     w_inst = float(latest["inst_5d"])
@@ -255,7 +282,6 @@ def generate_instructor_briefing(f):
             f"시장 전체를 사기보다 실적·수급이 확인된 핵심 주도주 위주로 압축하는 전략이 유리합니다."
         )
 
-    # 일타 강사 [대세상승장 판독]
     if score >= 75:
         phase = "BULL"
         verdict_title = "대세상승장 유동성 유입 구간"

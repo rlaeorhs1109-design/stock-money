@@ -1,4 +1,4 @@
-const CACHE_NAME = 'flowradar-pro-v1';
+const CACHE_NAME = 'flowradar-pro-v2.1';
 const ASSETS = ['./', './index.html', './manifest.json', './icon.svg'];
 
 self.addEventListener('install', (e) => {
@@ -16,8 +16,7 @@ self.addEventListener('activate', (e) => {
 });
 
 self.addEventListener('fetch', (e) => {
-  // market_data.json은 항상 최신 네트워크 우선(Network-First)
-  if (e.request.url.includes('market_data.json')) {
+  if (e.request.url.includes('market_data.json') || e.request.url.includes('watchlist.json')) {
     e.respondWith(
       fetch(e.request)
         .then((res) => {

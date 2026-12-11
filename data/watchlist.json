@@ -1,0 +1,42 @@
+{
+  "description": "적정주가 AI 자동 분석 관심종목 목록입니다. target_per를 'auto'로 두면 AI가 최근 3년 실제 거래 PER 중앙값을 자동 학습하며, 숫자를 직접 입력하면 해당 목표 PER이 우선 적용됩니다.",
+  "required_return_pct": 8.5,
+  "stocks": [
+    {
+      "ticker": "005930",
+      "name": "삼성전자",
+      "target_per": "auto",
+      "sector": "반도체"
+    },
+    {
+      "ticker": "000660",
+      "name": "SK하이닉스",
+      "target_per": "auto",
+      "sector": "AI메모리"
+    },
+    {
+      "ticker": "005380",
+      "name": "현대차",
+      "target_per": "auto",
+      "sector": "자동차"
+    },
+    {
+      "ticker": "035420",
+      "name": "NAVER",
+      "target_per": "auto",
+      "sector": "플랫폼/AI"
+    },
+    {
+      "ticker": "105560",
+      "name": "KB금융",
+      "target_per": "auto",
+      "sector": "금융/밸류업"
+    },
+    {
+      "ticker": "012450",
+      "name": "한화에어로스페이스",
+      "target_per": "auto",
+      "sector": "방산/우주"
+    }
+  ]
+}

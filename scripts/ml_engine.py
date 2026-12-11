@@ -4,6 +4,7 @@ from datetime import datetime
 
 import numpy as np
 import pandas as pd
+from sklearn.calibration import CalibratedClassifierCV
 from sklearn.ensemble import GradientBoostingClassifier, RandomForestClassifier
 from sklearn.metrics import accuracy_score
 
@@ -26,7 +27,12 @@ FEATURE_COLS = [
     "kp_disp20",
     "usdkrw_5d_chg",
     "sp500_20d_ret",
+    "kp_per",
+    "kp_pbr",
+    "yield_gap",
 ]
+
+VALUATION_FEATURE_KEYS = {"kp_per", "kp_pbr", "yield_gap"}
 
 FEATURE_LABELS_KO = {
     "f_spot_5d": "외국인 현물 5일 누적",
@@ -39,96 +45,200 @@ FEATURE_LABELS_KO = {
     "kp_disp20": "코스피 20일선 이격도",
     "usdkrw_5d_chg": "원/달러 환율 변동성",
     "sp500_20d_ret": "미국 S&P500 모멘텀",
+    "kp_per": "코스피 시장 PER",
+    "kp_pbr": "코스피 시장 PBR",
+    "yield_gap": "주식-채권 일드갭(%)",
 }
+
+
+def _evaluate_high_confidence(y_true, probs):
+    """
+    고신뢰 타격 필터링 평가:
+    애매한 횡보장(중간 확률)은 과감히 '관망(패스)' 처리하고,
+    AI가 강한 확신을 낸 고신뢰 구간만 따로 모아 실전 타격 적중률을 산출합니다.
+    """
+    y_arr = np.asarray(y_true, dtype=int)
+    p_arr = np.asarray(probs, dtype=float)
+    n_total = len(y_arr)
+
+    # 임계값을 0.70/0.30 -> 0.65/0.35 -> 0.60/0.40 순으로 확인해 최소 표본(12일 이상) 확보
+    chosen_thr = 0.65
+    chosen_mask = np.zeros(n_total, dtype=bool)
+    for thr in [0.70, 0.65, 0.62, 0.58]:
+        mask = (p_arr >= thr) | (p_arr <= (1.0 - thr))
+        if mask.sum() >= max(10, int(n_total * 0.12)):
+            chosen_thr = thr
+            chosen_mask = mask
+            break
+
+    if chosen_mask.sum() < 5:
+        # Fallback: 확신도 상위 25% 구간
+        conf = np.abs(p_arr - 0.5)
+        cutoff = np.quantile(conf, 0.75)
+        chosen_mask = conf >= cutoff
+        chosen_thr = round(0.5 + float(cutoff), 2)
+
+    hc_preds = (p_arr[chosen_mask] >= 0.5).astype(int)
+    hc_acc = round(float(accuracy_score(y_arr[chosen_mask], hc_preds)) * 100.0, 1)
+    hc_count = int(chosen_mask.sum())
+    hc_cov = round((hc_count / max(n_total, 1)) * 100.0, 1)
+
+    return {
+        "high_conf_accuracy": hc_acc,
+        "high_conf_threshold_pct": int(round(chosen_thr * 100)),
+        "high_conf_samples": hc_count,
+        "high_conf_coverage_pct": hc_cov,
+    }
+
+
+def _classify_signal(prob_pct, thr_pct):
+    """고신뢰 필터 기준 현재 시그널 등급 판정"""
+    low_thr = 100 - thr_pct
+    if prob_pct >= thr_pct:
+        return ("고신뢰 매수 타격", "HIGH_BULL")
+    elif prob_pct <= low_thr:
+        return ("고신뢰 방어 경계", "HIGH_BEAR")
+    else:
+        return ("탐색/관망 (타격 보류)", "NEUTRAL")
 
 
 def run_self_learning_ml(feat_df, log_path="data/ai_predictions_log.csv"):
     """
-    Walk-Forward 자가 학습 ML 엔진:
-    1) 과거 데이터로 LightGBM + RandomForest 앙상블 학습
-    2) 최신일 향후 20거래일 상승 확률(%) 예측 및 XAI 피처 기여도 추출
-    3) 누적 예측 로그(ai_predictions_log.csv)에 기록하고, 20거래일이 지난 과거 예측을 실제 수익률로 자동 채점(오답노트)
+    Walk-Forward 자가 학습 ML 엔진 (v2.1):
+    - 3~4년 확장 표본 + 수급/밸류에이션 13개 피처
+    - 확률 보정(Calibration) 적용으로 과신 방지
+    - 전체 구간 정확도 + 🔥 고신뢰 타격 적중률 투명 분리 공개
+    - 20거래일 뒤 자동 채점(오답노트)
     """
     df = feat_df.copy()
-    train_df = df.dropna(subset=FEATURE_COLS + ["target_bull_20d"])
+    for c in FEATURE_COLS:
+        if c not in df.columns:
+            df[c] = 0.0
+    df[FEATURE_COLS] = df[FEATURE_COLS].ffill().bfill().fillna(0.0)
 
-    if len(train_df) < 60:
+    train_df = df.dropna(subset=["target_bull_20d"])
+
+    if len(train_df) < 80:
         return {
-            "model_name": "LightGBM + RandomForest 앙상블 (초기 데이터 축적 중)",
+            "model_name": "LightGBM + RF v2.1 (고신뢰 필터)",
+            "last_retrained": datetime.now().strftime("%Y-%m-%d"),
             "bull_prob_20d": 50.0,
-            "confidence": "데이터 축적 중",
+            "signal_label": "데이터 축적 중",
+            "signal_code": "NEUTRAL",
             "train_samples": int(len(train_df)),
             "val_accuracy": 0.0,
-            "ai_comment": "충분한 과거 학습 구간이 확보되면 자동으로 예측 확률과 오답노트가 활성화됩니다.",
+            "high_conf_accuracy": 0.0,
+            "high_conf_threshold_pct": 65,
+            "high_conf_samples": 0,
+            "high_conf_coverage_pct": 0.0,
+            "valuation_weight_pct": 0.0,
+            "ai_comment": "충분한 과거 학습 구간이 확보되면 고신뢰 타격 필터와 오답노트가 자동 활성화됩니다.",
             "feature_importance": [],
             "audit_accuracy": 0.0,
             "audit_total": 0,
             "audit_log": [],
         }
 
-    X = train_df[FEATURE_COLS].fillna(0)
+    X = train_df[FEATURE_COLS]
     y = train_df["target_bull_20d"].astype(int)
 
-    # 최근 20% 시계열 검증셋 분리 (미래 누수 방지)
-    split_idx = int(len(X) * 0.8)
+    # 최근 25% 시계열 홀드아웃 검증셋 (미래 누수 완전 차단)
+    split_idx = int(len(X) * 0.75)
     X_tr, X_val = X.iloc[:split_idx], X.iloc[split_idx:]
     y_tr, y_val = y.iloc[:split_idx], y.iloc[split_idx:]
 
-    rf = RandomForestClassifier(
-        n_estimators=160, max_depth=5, min_samples_leaf=8, random_state=42
-    )
-    if HAS_LGBM:
-        gb = LGBMClassifier(
-            n_estimators=120,
-            max_depth=4,
-            learning_rate=0.05,
-            num_leaves=15,
-            random_state=42,
-            verbose=-1,
+    def make_models():
+        rf_m = RandomForestClassifier(
+            n_estimators=200, max_depth=5, min_samples_leaf=8, random_state=42
         )
-        model_label = "LightGBM + RandomForest 앙상블"
-    else:
-        gb = GradientBoostingClassifier(
-            n_estimators=120, max_depth=3, learning_rate=0.05, random_state=42
-        )
-        model_label = "GradientBoosting + RandomForest 앙상블"
+        if HAS_LGBM:
+            gb_m = LGBMClassifier(
+                n_estimators=140,
+                max_depth=4,
+                learning_rate=0.04,
+                num_leaves=15,
+                subsample=0.85,
+                colsample_bytree=0.85,
+                random_state=42,
+                verbose=-1,
+            )
+            lbl = "LightGBM + RF v2.1 (고신뢰 보정)"
+        else:
+            gb_m = GradientBoostingClassifier(
+                n_estimators=140, max_depth=3, learning_rate=0.04, random_state=42
+            )
+            lbl = "GradientBoosting + RF v2.1 (고신뢰 보정)"
+        return rf_m, gb_m, lbl
 
-    rf.fit(X_tr, y_tr)
-    gb.fit(X_tr, y_tr)
+    rf_base, gb_base, model_label = make_models()
 
-    val_prob = 0.5 * rf.predict_proba(X_val)[:, 1] + 0.5 * gb.predict_proba(X_val)[:, 1]
+    # 확률 보정(Platt Sigmoid Calibration) 적용
+    try:
+        rf_cal = CalibratedClassifierCV(rf_base, method="sigmoid", cv=3)
+        gb_cal = CalibratedClassifierCV(gb_base, method="sigmoid", cv=3)
+        rf_cal.fit(X_tr, y_tr)
+        gb_cal.fit(X_tr, y_tr)
+        val_prob = 0.5 * rf_cal.predict_proba(X_val)[:, 1] + 0.5 * gb_cal.predict_proba(X_val)[:, 1]
+    except Exception:
+        rf_base.fit(X_tr, y_tr)
+        gb_base.fit(X_tr, y_tr)
+        val_prob = 0.5 * rf_base.predict_proba(X_val)[:, 1] + 0.5 * gb_base.predict_proba(X_val)[:, 1]
+
     val_pred = (val_prob >= 0.5).astype(int)
     val_acc = round(float(accuracy_score(y_val, val_pred)) * 100.0, 1)
+    hc_stats = _evaluate_high_confidence(y_val, val_prob)
 
-    # 전체 가용 데이터로 최종 재학습 (자가 진화)
-    rf.fit(X, y)
-    gb.fit(X, y)
+    # 전체 가용 데이터로 최종 재학습 (피처 중요도 추출용 + 보정 예측용)
+    rf_full, gb_full, _ = make_models()
+    rf_full.fit(X, y)
+    gb_full.fit(X, y)
 
-    # 최신 거래일 예측
-    latest_row = df[FEATURE_COLS].iloc[[-1]].fillna(0)
-    latest_prob = float(
-        0.5 * rf.predict_proba(latest_row)[0, 1]
-        + 0.5 * gb.predict_proba(latest_row)[0, 1]
-    )
+    try:
+        rf_f_cal = CalibratedClassifierCV(rf_full, method="sigmoid", cv=3)
+        gb_f_cal = CalibratedClassifierCV(gb_full, method="sigmoid", cv=3)
+        rf_f_cal.fit(X, y)
+        gb_f_cal.fit(X, y)
+        latest_row = df[FEATURE_COLS].iloc[[-1]]
+        latest_prob = float(
+            0.5 * rf_f_cal.predict_proba(latest_row)[0, 1]
+            + 0.5 * gb_f_cal.predict_proba(latest_row)[0, 1]
+        )
+    except Exception:
+        latest_row = df[FEATURE_COLS].iloc[[-1]]
+        latest_prob = float(
+            0.5 * rf_full.predict_proba(latest_row)[0, 1]
+            + 0.5 * gb_full.predict_proba(latest_row)[0, 1]
+        )
+
     bull_prob_pct = round(latest_prob * 100.0, 1)
+    sig_label, sig_code = _classify_signal(bull_prob_pct, hc_stats["high_conf_threshold_pct"])
 
-    # XAI 피처 중요도 추출 (정규화 %)
-    rf_imp = rf.feature_importances_
-    gb_imp = gb.feature_importances_
+    # XAI 피처 기여도 추출
+    rf_imp = rf_full.feature_importances_
+    gb_imp = gb_full.feature_importances_
     gb_imp = gb_imp / (gb_imp.sum() + 1e-9)
     avg_imp = (rf_imp + gb_imp) / 2.0
     avg_imp = (avg_imp / (avg_imp.sum() + 1e-9)) * 100.0
 
-    imp_list = sorted(
+    all_imp = sorted(
         [
-            {"key": c, "label": FEATURE_LABELS_KO.get(c, c), "weight": round(float(w), 1)}
+            {
+                "key": c,
+                "label": FEATURE_LABELS_KO.get(c, c),
+                "weight": round(float(w), 1),
+                "category": "valuation" if c in VALUATION_FEATURE_KEYS else "flow",
+            }
             for c, w in zip(FEATURE_COLS, avg_imp)
         ],
         key=lambda x: x["weight"],
         reverse=True,
-    )[:5]
+    )
+    val_weight_total = round(
+        sum(x["weight"] for x in all_imp if x["category"] == "valuation"), 1
+    )
+    imp_top = all_imp[:7]
 
-    # 오답노트(자가 채점) 로그 업데이트
+    # 오답노트 로그 업데이트
     latest_date_str = df.index[-1].strftime("%Y-%m-%d")
     latest_kospi = round(float(df["kospi_close"].iloc[-1]), 2)
 
@@ -139,8 +249,6 @@ def run_self_learning_ml(feat_df, log_path="data/ai_predictions_log.csv"):
             columns=["date", "kospi_close", "pred_prob", "pred_dir", "actual_ret_20d", "result"]
         )
 
-    # 오늘 예측 기록 추가 (중복 날짜 방지)
-    pred_dir = "상승 우위" if bull_prob_pct >= 55 else ("하락 경계" if bull_prob_pct <= 45 else "중립 탐색")
     if latest_date_str not in log_df["date"].values:
         new_entry = pd.DataFrame(
             [
@@ -148,7 +256,7 @@ def run_self_learning_ml(feat_df, log_path="data/ai_predictions_log.csv"):
                     "date": latest_date_str,
                     "kospi_close": latest_kospi,
                     "pred_prob": bull_prob_pct,
-                    "pred_dir": pred_dir,
+                    "pred_dir": sig_label,
                     "actual_ret_20d": np.nan,
                     "result": "대기중",
                 }
@@ -156,7 +264,6 @@ def run_self_learning_ml(feat_df, log_path="data/ai_predictions_log.csv"):
         )
         log_df = pd.concat([log_df, new_entry], ignore_index=True)
 
-    # 과거 예측 자동 채점 (20거래일 뒤 실제 수익률이 확보된 날짜)
     date_to_ret = {
         idx.strftime("%Y-%m-%d"): row["target_ret_20d"]
         for idx, row in df.iterrows()
@@ -168,36 +275,41 @@ def run_self_learning_ml(feat_df, log_path="data/ai_predictions_log.csv"):
             act_ret = round(float(date_to_ret[d_str]), 2)
             log_df.at[i, "actual_ret_20d"] = act_ret
             p_val = float(row["pred_prob"])
-            if (p_val >= 50 and act_ret >= 0) or (p_val < 50 and act_ret < 0):
-                log_df.at[i, "result"] = "적중"
+            thr = hc_stats["high_conf_threshold_pct"]
+            if (100 - thr) < p_val < thr:
+                log_df.at[i, "result"] = "관망(패스)"
+            elif (p_val >= thr and act_ret >= 0) or (p_val <= (100 - thr) and act_ret < 0):
+                log_df.at[i, "result"] = "고신뢰적중"
             else:
                 log_df.at[i, "result"] = "오답(학습반영)"
 
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
     log_df.to_csv(log_path, index=False, encoding="utf-8-sig")
 
-    graded = log_df[log_df["result"].isin(["적중", "오답(학습반영)"])]
+    graded = log_df[log_df["result"].isin(["고신뢰적중", "적중", "오답(학습반영)"])]
     audit_acc = (
-        round((graded["result"] == "적중").mean() * 100.0, 1)
+        round((graded["result"].isin(["고신뢰적중", "적중"])).mean() * 100.0, 1)
         if len(graded) > 0
-        else val_acc
+        else hc_stats["high_conf_accuracy"]
     )
 
-    top1, top2 = imp_list[0], imp_list[1]
-    if bull_prob_pct >= 65:
+    top1, top2 = imp_top[0], imp_top[1]
+    thr_p = hc_stats["high_conf_threshold_pct"]
+    low_p = 100 - thr_p
+    if sig_code == "HIGH_BULL":
         ai_comment = (
-            f"AI 모델이 향후 20거래일 상승 확률을 {bull_prob_pct}%로 높게 평가했습니다. "
-            f"핵심 근거 1위는 '{top1['label']}(기여도 {top1['weight']}%)', 2위는 '{top2['label']}({top2['weight']}%)'입니다."
+            f"🔥 고신뢰 매수 시그널 발동(상승확률 {bull_prob_pct}% ≥ 기준 {thr_p}%)! "
+            f"'{top1['label']}({top1['weight']}%)'과 '{top2['label']}({top2['weight']}%)'이 강한 상승 신호를 동시에 가리키고 있습니다."
         )
-    elif bull_prob_pct <= 40:
+    elif sig_code == "HIGH_BEAR":
         ai_comment = (
-            f"AI 모델이 향후 20거래일 상승 확률을 {bull_prob_pct}%로 낮게 보고 리스크 경계를 발령했습니다. "
-            f"특히 '{top1['label']}(기여도 {top1['weight']}%)'과 '{top2['label']}({top2['weight']}%)' 지표가 하방 압력으로 작용 중입니다."
+            f"⚠️ 고신뢰 방어 경계 발동(상승확률 {bull_prob_pct}% ≤ 기준 {low_p}%)! "
+            f"'{top1['label']}({top1['weight']}%)'과 '{top2['label']}({top2['weight']}%)'의 하방 압력이 뚜렷하므로 현금 비중을 지키세요."
         )
     else:
         ai_comment = (
-            f"AI 모델의 향후 20거래일 상승 확률은 {bull_prob_pct}%로 중립 탐색 구간입니다. "
-            f"'{top1['label']}({top1['weight']}%)' 지표의 방향이 확정되는 순간 추세가 결정될 가능성이 높습니다."
+            f"현재 상승확률은 {bull_prob_pct}%로 고신뢰 타격 기준({thr_p}% 이상 또는 {low_p}% 이하) 밖의 '탐색/관망 구간'입니다. "
+            f"애매한 날은 억지로 베팅하지 않고 패스하는 것이 AI 고신뢰 적중률({hc_stats['high_conf_accuracy']}%)을 유지하는 비결입니다."
         )
 
     audit_records = []
@@ -216,11 +328,14 @@ def run_self_learning_ml(feat_df, log_path="data/ai_predictions_log.csv"):
         "model_name": model_label,
         "last_retrained": datetime.now().strftime("%Y-%m-%d"),
         "bull_prob_20d": bull_prob_pct,
-        "confidence": "높음" if abs(bull_prob_pct - 50) >= 18 else ("보통" if abs(bull_prob_pct - 50) >= 8 else "탐색중"),
+        "signal_label": sig_label,
+        "signal_code": sig_code,
         "train_samples": int(len(train_df)),
         "val_accuracy": val_acc,
+        **hc_stats,
+        "valuation_weight_pct": val_weight_total,
         "ai_comment": ai_comment,
-        "feature_importance": imp_list,
+        "feature_importance": imp_top,
         "audit_accuracy": audit_acc,
         "audit_total": int(len(graded)),
         "audit_log": audit_records,
