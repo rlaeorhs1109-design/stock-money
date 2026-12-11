@@ -1,0 +1,18 @@
+{
+  "name": "수급 레이더 PRO - 일타강사 & AI 유동성 앱",
+  "short_name": "수급레이더PRO",
+  "description": "외국인 현·선물 수급, 대세상승 유동성 판독, 100년 역사 비교, AI 자가학습 분석 미니앱",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0b1120",
+  "theme_color": "#0b1120",
+  "orientation": "portrait",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

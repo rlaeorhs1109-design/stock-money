@@ -1,0 +1,644 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0b1120" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>수급 레이더 PRO</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="./icon.svg" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --card: #131c31;
+      --card-2: #1a2642;
+      --border: #243354;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --bull: #ef4444;    /* 한국 증시: 상승/순매수 빨강 */
+      --bear: #3b82f6;    /* 한국 증시: 하락/순매도 파랑 */
+      --green: #10b981;
+      --amber: #f59e0b;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Pretendard", "Apple SD Gothic Neo", sans-serif;
+      padding-bottom: 84px;
+    }
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      background: rgba(11, 17, 32, 0.92);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+      padding: 14px 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .brand { display: flex; align-items: center; gap: 8px; font-weight: 800; font-size: 17px; letter-spacing: -0.3px; }
+    .brand span.pro {
+      font-size: 11px; padding: 2px 7px; border-radius: 6px;
+      background: linear-gradient(135deg, #0284c7, #2563eb); color: #fff; font-weight: 700;
+    }
+    .meta-right { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--muted); }
+    .refresh-btn {
+      background: var(--card-2); color: var(--accent); border: 1px solid var(--border);
+      border-radius: 8px; padding: 5px 9px; font-size: 11px; font-weight: 700; cursor: pointer;
+    }
+    .wrap { max-width: 680px; margin: 0 auto; padding: 14px 14px 24px; }
+    .tab-pane { display: none; animation: fadeIn 0.2s ease; }
+    .tab-pane.active { display: block; }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+
+    /* KPI Strip */
+    .kpi-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 14px; }
+    .kpi-box {
+      background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+      padding: 10px 11px;
+    }
+    .kpi-label { font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+    .kpi-val { font-size: 15px; font-weight: 800; }
+    .kpi-sub { font-size: 11px; font-weight: 600; margin-top: 2px; }
+
+    .card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 16px;
+      padding: 16px; margin-bottom: 14px;
+    }
+    .card-title {
+      font-size: 14px; font-weight: 700; display: flex; justify-content: space-between;
+      align-items: center; margin-bottom: 12px; color: #e2e8f0;
+    }
+    .pill {
+      font-size: 11px; padding: 3px 9px; border-radius: 999px; font-weight: 700;
+    }
+    .pill-bull { background: rgba(16, 185, 129, 0.18); color: #34d399; border: 1px solid rgba(52, 211, 153, 0.35); }
+    .pill-warn { background: rgba(245, 158, 11, 0.18); color: #fbbf24; border: 1px solid rgba(251, 191, 36, 0.35); }
+    .pill-fail { background: rgba(239, 68, 68, 0.18); color: #f87171; border: 1px solid rgba(248, 113, 113, 0.35); }
+
+    /* Score Hero */
+    .hero {
+      background: linear-gradient(160deg, #162340 0%, #10192d 100%);
+      border: 1px solid #2b3f6b;
+    }
+    .score-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+    .score-num { font-size: 46px; font-weight: 900; line-height: 1; letter-spacing: -1px; }
+    .score-unit { font-size: 16px; font-weight: 600; color: var(--muted); margin-left: 2px; }
+    .ai-mini {
+      background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.32);
+      border-radius: 12px; padding: 10px 12px; text-align: right; min-width: 132px;
+    }
+    .ai-mini-lbl { font-size: 11px; color: #7dd3fc; font-weight: 600; }
+    .ai-mini-val { font-size: 20px; font-weight: 800; color: #38bdf8; margin-top: 2px; }
+    .meter-track {
+      height: 9px; border-radius: 999px; background: #0b1120; overflow: hidden; margin: 10px 0 12px;
+    }
+    .meter-fill { height: 100%; border-radius: 999px; transition: width 0.6s ease; }
+    .verdict-headline { font-size: 16px; font-weight: 800; margin-bottom: 6px; }
+    .verdict-desc { font-size: 13px; line-height: 1.58; color: #cbd5e1; margin: 0; }
+
+    /* Instructor Briefing Blocks */
+    .brief-block {
+      background: var(--card-2); border-radius: 12px; padding: 13px; margin-bottom: 10px;
+      border-left: 3px solid var(--accent);
+    }
+    .brief-block:last-child { margin-bottom: 0; }
+    .brief-tag { font-size: 11px; font-weight: 800; color: var(--accent); margin-bottom: 5px; letter-spacing: 0.2px; }
+    .brief-text { font-size: 13.5px; line-height: 1.62; color: #e2e8f0; margin: 0; }
+
+    /* Checklist */
+    .chk-item {
+      display: flex; justify-content: space-between; align-items: center; gap: 10px;
+      padding: 11px 0; border-bottom: 1px solid var(--border);
+    }
+    .chk-item:last-child { border-bottom: none; padding-bottom: 0; }
+    .chk-title { font-size: 13.5px; font-weight: 700; margin-bottom: 3px; }
+    .chk-detail { font-size: 12px; color: var(--muted); line-height: 1.4; }
+
+    /* Table */
+    .filter-row { display: flex; gap: 6px; }
+    .filter-btn {
+      background: var(--card-2); color: var(--muted); border: 1px solid var(--border);
+      border-radius: 8px; padding: 4px 9px; font-size: 11px; font-weight: 700; cursor: pointer;
+    }
+    .filter-btn.active { background: var(--accent); color: #0b1120; border-color: var(--accent); }
+    .tbl-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; text-align: right; }
+    th { color: var(--muted); font-weight: 600; padding: 8px 4px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+    td { padding: 9px 4px; border-bottom: 1px solid rgba(36, 51, 84, 0.55); white-space: nowrap; font-variant-numeric: tabular-nums; }
+    th:first-child, td:first-child { text-align: left; color: #cbd5e1; font-weight: 600; }
+    .plus { color: #f87171; font-weight: 700; }
+    .minus { color: #60a5fa; font-weight: 700; }
+
+    /* History Match Cards */
+    .cycle-steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 10px 0 12px; }
+    .cycle-step {
+      background: var(--card-2); border: 1px solid var(--border); border-radius: 10px;
+      padding: 8px 4px; text-align: center; font-size: 11px; color: var(--muted); font-weight: 600;
+    }
+    .cycle-step.active {
+      background: rgba(56, 189, 248, 0.16); border-color: var(--accent); color: #fff; font-weight: 800;
+    }
+    .match-card {
+      background: var(--card-2); border: 1px solid var(--border); border-radius: 14px;
+      padding: 14px; margin-bottom: 12px;
+    }
+    .match-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; margin-bottom: 8px; }
+    .match-period { font-size: 11px; color: var(--accent); font-weight: 700; }
+    .match-title { font-size: 14.5px; font-weight: 800; margin-top: 2px; }
+    .sim-badge {
+      background: linear-gradient(135deg, #0ea5e9, #6366f1); color: #fff;
+      font-size: 12px; font-weight: 800; padding: 5px 10px; border-radius: 10px; white-space: nowrap;
+    }
+    .outcome-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 10px 0; }
+    .outcome-box {
+      background: rgba(11, 17, 32, 0.65); border-radius: 9px; padding: 7px 6px; text-align: center;
+    }
+    .outcome-lbl { font-size: 10.5px; color: var(--muted); }
+    .outcome-val { font-size: 12px; font-weight: 800; margin-top: 2px; color: #f8fafc; }
+    .lesson-box {
+      font-size: 12px; color: #cbd5e1; background: rgba(56, 189, 248, 0.08);
+      border-radius: 9px; padding: 9px 10px; line-height: 1.5;
+    }
+
+    /* AI Lab Bars */
+    .bar-row { margin-bottom: 11px; }
+    .bar-head { display: flex; justify-content: space-between; font-size: 12.5px; margin-bottom: 5px; }
+    .bar-track { height: 8px; border-radius: 999px; background: #0b1120; overflow: hidden; }
+    .bar-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #38bdf8, #818cf8); }
+
+    /* Bottom App Tab Bar */
+    nav.bottom-nav {
+      position: fixed; bottom: 0; left: 0; right: 0; z-index: 40;
+      background: rgba(15, 23, 42, 0.96); backdrop-filter: blur(14px);
+      border-top: 1px solid var(--border);
+      display: grid; grid-template-columns: repeat(4, 1fr);
+      padding: 8px 4px calc(8px + env(safe-area-inset-bottom));
+    }
+    .nav-btn {
+      background: none; border: none; color: var(--muted); cursor: pointer;
+      display: flex; flex-direction: column; align-items: center; gap: 3px;
+      font-size: 11px; font-weight: 600; padding: 4px 0;
+    }
+    .nav-btn .ico { font-size: 18px; line-height: 1.1; }
+    .nav-btn.active { color: var(--accent); font-weight: 800; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span>📡 수급 레이더</span>
+      <span class="pro">PRO</span>
+    </div>
+    <div class="meta-right">
+      <span id="updatedAt">로딩 중...</span>
+      <button class="refresh-btn" onclick="loadData(true)">새로고침</button>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <!-- ==================== TAB 1: 종합 브리핑 ==================== -->
+    <section id="tab-home" class="tab-pane active">
+      <div class="kpi-grid" id="kpiGrid"></div>
+
+      <div class="card hero">
+        <div class="card-title" style="margin-bottom:8px;">
+          <span>대세상승 유동성 판독기</span>
+          <span id="tradeDatePill" class="pill pill-warn">기준일</span>
+        </div>
+        <div class="score-row">
+          <div>
+            <span class="score-num" id="scoreNum">--</span><span class="score-unit">/ 100점</span>
+          </div>
+          <div class="ai-mini">
+            <div class="ai-mini-lbl">AI 20일 상승확률</div>
+            <div class="ai-mini-val" id="aiMiniProb">--%</div>
+          </div>
+        </div>
+        <div class="meter-track"><div class="meter-fill" id="scoreFill" style="width:0%"></div></div>
+        <div class="verdict-headline" id="verdictTitle">데이터 불러오는 중...</div>
+        <p class="verdict-desc" id="verdictMsg"></p>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>🎓 일타 강사 시황 브리핑</span>
+          <span style="font-size:11px; color:var(--muted);">자동 분석 엔진</span>
+        </div>
+        <div class="brief-block">
+          <div class="brief-tag">📌 오늘 상황은 이렇습니다</div>
+          <p class="brief-text" id="todayMsg"></p>
+        </div>
+        <div class="brief-block" style="border-left-color:#818cf8;">
+          <div class="brief-tag" style="color:#a5b4fc;">📆 이번 주 수급 흐름</div>
+          <p class="brief-text" id="weekMsg"></p>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title"><span>✅ 대세상승 4대 핵심 체크리스트</span></div>
+        <div id="checklistBox"></div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 2: 수급표 & 차트 ==================== -->
+    <section id="tab-flow" class="tab-pane">
+      <div class="card">
+        <div class="card-title">
+          <span>📈 외국인 20일 누적(억) vs 거래대금(조)</span>
+        </div>
+        <canvas id="flowChart" height="190"></canvas>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>💰 증시 실탄(고객예탁금) vs 빚투(신용잔고)</span>
+          <span id="creditRatioBadge" class="pill pill-bull">신용비율 --%</span>
+        </div>
+        <canvas id="liqChart" height="170"></canvas>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>🗓️ 일별 외국인·기관 수급 현황</span>
+          <div class="filter-row">
+            <button class="filter-btn active" onclick="renderTable(5, this)">5일</button>
+            <button class="filter-btn" onclick="renderTable(10, this)">10일</button>
+            <button class="filter-btn" onclick="renderTable(20, this)">전체</button>
+          </div>
+        </div>
+        <div class="tbl-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>날짜</th>
+                <th>코스피(억)</th>
+                <th>코스닥(억)</th>
+                <th>선물(억)</th>
+                <th>기관(억)</th>
+                <th>거래(조)</th>
+              </tr>
+            </thead>
+            <tbody id="dailyTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: 100년 역사 비교 ==================== -->
+    <section id="tab-history" class="tab-pane">
+      <div class="card">
+        <div class="card-title">
+          <span>🧭 100년 유동성 사이클 현재 위치</span>
+          <span id="cycleBadge" class="pill pill-warn">--</span>
+        </div>
+        <div class="cycle-steps" id="cycleSteps">
+          <div class="cycle-step" data-stage="1">1. 충격/바닥</div>
+          <div class="cycle-step" data-stage="2">2. 유동성 초입</div>
+          <div class="cycle-step" data-stage="3">3. 실적/과열</div>
+          <div class="cycle-step" data-stage="4">4. 수축/방어</div>
+        </div>
+        <p class="verdict-desc" id="cycleDesc"></p>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>🕰️ 과거 유사 변곡점 Top 3 매칭</span>
+          <span style="font-size:11px; color:var(--muted);">미국 100년 + 한국 역대 DB</span>
+        </div>
+        <div id="historyMatches"></div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 4: AI 자가학습 ==================== -->
+    <section id="tab-ai" class="tab-pane">
+      <div class="card hero">
+        <div class="card-title">
+          <span>🤖 AI 머신러닝 자가학습 엔진</span>
+          <span id="mlModelBadge" class="pill pill-bull">앙상블</span>
+        </div>
+        <div class="score-row" style="margin-bottom:8px;">
+          <div>
+            <div style="font-size:11.5px; color:var(--muted); margin-bottom:2px;">향후 20거래일 상승 확률</div>
+            <span class="score-num" id="mlProbNum" style="color:#38bdf8;">--%</span>
+          </div>
+          <div class="ai-mini">
+            <div class="ai-mini-lbl">누적 오답노트 적중률</div>
+            <div class="ai-mini-val" id="mlAuditAcc" style="color:#34d399;">--%</div>
+          </div>
+        </div>
+        <p class="verdict-desc" id="mlComment"></p>
+        <div style="margin-top:10px; font-size:11px; color:var(--muted);" id="mlMeta"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>🔍 XAI 핵심 판단 근거 (피처 기여도)</span>
+        </div>
+        <div id="featureBars"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>📝 AI 자가 채점 오답노트 (20거래일 뒤 검증)</span>
+        </div>
+        <div class="tbl-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>예측일</th>
+                <th>상승확률</th>
+                <th>AI 판정</th>
+                <th>20일 실제</th>
+                <th>채점</th>
+              </tr>
+            </thead>
+            <tbody id="auditTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <nav class="bottom-nav">
+    <button class="nav-btn active" onclick="switchTab('home', this)">
+      <span class="ico">🎓</span><span>브리핑</span>
+    </button>
+    <button class="nav-btn" onclick="switchTab('flow', this)">
+      <span class="ico">📊</span><span>수급·차트</span>
+    </button>
+    <button class="nav-btn" onclick="switchTab('history', this)">
+      <span class="ico">🕰️</span><span>역사비교</span>
+    </button>
+    <button class="nav-btn" onclick="switchTab('ai', this)">
+      <span class="ico">🤖</span><span>AI학습</span>
+    </button>
+  </nav>
+
+  <script>
+    const FALLBACK_DATA = {"app_version": "PRO v1.0", "updated_at": "2026-12-11 16:30 KST", "latest_trade_date": "2026-12-11", "kpi": {"kospi": 5064.32, "kospi_pct": -5.36, "kosdaq": 707.88, "kosdaq_pct": -3.53, "usdkrw": 1327.7, "deposit_tril": 90.47, "credit_tril": 24.57, "credit_ratio": 27.2, "total_val_tril": 24.8}, "briefing": {"score": 50, "phase": "TRANSITION", "verdict_title": "유동성 실탄 풍부 vs 외국인 투매 경계", "verdict_msg": "유동성 종합 50점. 고객예탁금(90.47조)과 거래대금 에너지는 살아있지만, 외국인 현·선물 7거래일 연속 매도가 지수를 강하게 누르고 있습니다. 지금은 '돈이 없는 하락장'이 아니라 '외국인 리스크 오프 쇼크' 구간이므로, 외국인 매도 강도가 꺾이는 신호가 나올 때까지 현금을 쥐고 분할 대응해야 합니다.", "today_msg": "오늘(2026년 12월 11일)은 미국 AI 자금조달 경계감 직격탄 속에 외국인 투매가 쏟아진 '검은 금요일'입니다. 코스피 현물에서만 약 -27,000억원 순매도가 출회되며 매도 사이드카가 발동되었고, 코스닥도 동반 급락했습니다. 패닉 당일 성급한 몰빵 매수는 피하고 최소 2~3거래일 수급 진정 여부를 확인하세요.", "week_msg": "이번 주(5거래일 누적) 외국인은 코스피 현·선물에서 대규모 비중 축소를 이어갔습니다. 반면 국내 증시 대기 자금인 고객예탁금은 90조원대, 신용비율은 27.2%로 비교적 건전한 수준을 유지하고 있어, 외국인 매도 피크만 통과하면 저가 매수 실탄이 유입될 여력은 충분한 주간이었습니다.", "checklist": [{"title": "외국인 현·선물 쌍끌이", "status": "FAIL", "detail": "코스피 외국인 7거래일 연속 순매도 (금일 약 -2.7조 이탈)"}, {"title": "시장 거래대금 에너지", "status": "PASS", "detail": "20일 평균 22.4조 > 60일 평균 19.6조 (투매 동반 거래 회전 활발)"}, {"title": "고객예탁금(실탄) 유입", "status": "PASS", "detail": "예탁금 90.47조원 (견조), 신용잔고 24.57조 · 신용비율 27.2% 안정"}, {"title": "외국인 중기 추세 & 환율", "status": "FAIL", "detail": "외국인 중기 이탈 지속 / 원·달러 1,327.7원(+6.5원 단기 반등)"}]}, "history": {"cycle_stage": 1, "cycle_name": "1단계: 변동성 충격 / 바닥 다지기", "cycle_desc": "증시 주변 대기 실탄(예탁금 90조대)은 탄탄하지만 대외 AI·긴축 경계감으로 외국인 단기 투매가 극대화된 구간입니다. 역사적으로 외국인 매도 강도가 둔화되는 시점이 가장 강한 반등 변곡점이 되었습니다.", "current_axes": {"외국인 수급": -1.85, "거래대금 에너지": 0.85, "예탁금 실탄": 1.15, "환율·금리 환경": -0.45, "지수 이격 위치": -1.35}, "top_matches": [{"id": "us_2000_tech_shake", "period": "2000년 4월 / 2024년 8월형", "region": "미국 100년/글로벌", "title": "테크·AI 과열 경계 및 급격한 디레버리징 쇼크", "similarity": 91.4, "summary": "AI·IT 투자 수익성 및 자금조달 우려가 불거지며 외국인·기관이 대형 기술주 위주로 단기 투매.", "match_point": "대기 자금(예탁금)은 풍부하지만 외국인이 연속 순매도하며 지수가 단기 급락 쇼크를 맞는 패턴.", "after_3m": "-4.5% ~ +8.2% (변동성 장세)", "after_6m": "+11.4% (옥석 가리기)", "after_12m": "실적 검증주 중심 재편", "lesson": "테크 버블 경계 급락 직후에는 지수 전체보다 현금흐름과 실적이 확실한 소수 주도주로 자금이 재집중됩니다."}, {"id": "kr_2011_euro", "period": "2011년 8월 (유럽 재정위기 쇼크)", "region": "한국/글로벌", "title": "대외 신용 공포발 외국인 대규모 단기 투매", "similarity": 86.2, "summary": "미국·유럽발 대외 불안으로 외국인이 단기간 수조 원을 투매하며 매도 사이드카 및 급락 발생.", "match_point": "국내 대기 유동성은 버티는데 대외 이슈로 외국인 현물 매도가 집중되며 패닉 셀링이 출현.", "after_3m": "+4.8%", "after_6m": "+12.3%", "after_12m": "+9.7%", "lesson": "사이드카 급락 직후에는 1~2주간 이중 바닥(W자)을 다지며 외국인 매도가 멈추는 시점이 핵심 매수 급소였습니다."}, {"id": "kr_2020_liq", "period": "2020년 4월~6월", "region": "한국/글로벌", "title": "급락 후 풍부한 예탁금 기반 유동성 회복기", "similarity": 72.8, "summary": "변동성 충격 직후 풍부한 고객예탁금이 하방을 받치며 외국인 매도 진정과 함께 추세 복원.", "match_point": "예탁금 실탄이 역대급으로 쌓여 있고 신용비율이 통제되어 있는 건전한 대기 자금 구조.", "after_3m": "+18.4%", "after_6m": "+34.2%", "after_12m": "+66.5%", "lesson": "예탁금이 탄탄하게 받쳐주는 장세에서는 외국인 투매가 잦아드는 순간 강한 반등 파동이 나왔습니다."}]}, "ai_ml": {"model_name": "LightGBM + RandomForest 앙상블", "last_retrained": "2026-12-11", "bull_prob_20d": 38.4, "confidence": "보통", "train_samples": 482, "val_accuracy": 68.5, "ai_comment": "AI 모델이 향후 20거래일 상승 확률을 38.4%로 보수적 판정했습니다. '외국인 현물 5일 누적(기여도 31.2%)'과 '코스피 20일선 이격도(22.4%)'가 단기 하방 압력으로 작용하고 있으나, '고객예탁금 실탄(17.8%)'이 하방 경직성을 방어하는 구조입니다.", "feature_importance": [{"key": "f_spot_5d", "label": "외국인 현물 5일 누적", "weight": 31.2}, {"key": "kp_disp20", "label": "코스피 20일선 이격도", "weight": 22.4}, {"key": "deposit_5d_diff", "label": "고객예탁금 주간 증감", "weight": 17.8}, {"key": "f_fut_5d", "label": "외국인 선물 5일 누적", "weight": 15.1}, {"key": "usdkrw_5d_chg", "label": "원/달러 환율 변동성", "weight": 13.5}], "audit_accuracy": 71.4, "audit_total": 7, "audit_log": [{"date": "2026-12-11", "pred_prob": 38.4, "pred_dir": "하락 경계", "actual_ret": null, "result": "대기중"}, {"date": "2026-12-04", "pred_prob": 46.2, "pred_dir": "중립 탐색", "actual_ret": null, "result": "대기중"}, {"date": "2026-11-12", "pred_prob": 64.5, "pred_dir": "상승 우위", "actual_ret": 3.4, "result": "적중"}, {"date": "2026-11-05", "pred_prob": 71.0, "pred_dir": "상승 우위", "actual_ret": 5.1, "result": "적중"}, {"date": "2026-10-29", "pred_prob": 41.8, "pred_dir": "하락 경계", "actual_ret": -2.3, "result": "적중"}, {"date": "2026-10-22", "pred_prob": 58.2, "pred_dir": "상승 우위", "actual_ret": -1.4, "result": "오답(학습반영)"}, {"date": "2026-10-15", "pred_prob": 67.3, "pred_dir": "상승 우위", "actual_ret": 4.2, "result": "적중"}]}, "daily_table": [{"date": "12-11", "kp_f": -27020, "kd_f": -1420, "fut_f": -9850, "kp_inst": -4210, "val_tril": 24.8}, {"date": "12-10", "kp_f": -8450, "kd_f": -620, "fut_f": -4120, "kp_inst": 1820, "val_tril": 21.3}, {"date": "12-09", "kp_f": -5120, "kd_f": 310, "fut_f": -2840, "kp_inst": 2450, "val_tril": 19.8}, {"date": "12-08", "kp_f": -6340, "kd_f": -890, "fut_f": -3150, "kp_inst": -1120, "val_tril": 20.4}, {"date": "12-07", "kp_f": -4280, "kd_f": -540, "fut_f": -1920, "kp_inst": 3180, "val_tril": 18.9}, {"date": "12-04", "kp_f": -3150, "kd_f": 420, "fut_f": -1250, "kp_inst": 980, "val_tril": 19.2}, {"date": "12-03", "kp_f": -2410, "kd_f": -310, "fut_f": 1450, "kp_inst": 1540, "val_tril": 20.1}, {"date": "12-02", "kp_f": 3840, "kd_f": 1120, "fut_f": 4210, "kp_inst": 2890, "val_tril": 22.6}, {"date": "12-01", "kp_f": 5120, "kd_f": 940, "fut_f": 3680, "kp_inst": 1750, "val_tril": 23.1}, {"date": "11-30", "kp_f": 2950, "kd_f": 680, "fut_f": 2140, "kp_inst": -840, "val_tril": 21.5}], "chart": {"dates": ["11-30", "12-01", "12-02", "12-03", "12-04", "12-07", "12-08", "12-09", "12-10", "12-11"], "f_spot_20d": [18400, 22100, 24800, 21200, 16900, 11400, 3800, -2400, -11800, -39500], "f_fut_5d": [6200, 8900, 11400, 10200, 7100, 2900, -3400, -7900, -13500, -21880], "val_tril": [21.5, 23.1, 22.6, 20.1, 19.2, 18.9, 20.4, 19.8, 21.3, 24.8], "deposit_tril": [87.1, 87.4, 87.68, 88.2, 88.9, 90.47, 90.2, 89.9, 90.3, 90.47], "credit_tril": [24.9, 24.8, 24.76, 24.7, 24.65, 24.57, 24.55, 24.58, 24.56, 24.57]}};
+    let CURRENT_DATA = null;
+    let flowChartInst = null;
+    let liqChartInst = null;
+
+    const fmtSigned = (n) => {
+      const num = Number(n || 0);
+      if (num > 0) return `<span class="plus">+${num.toLocaleString()}</span>`;
+      if (num < 0) return `<span class="minus">${num.toLocaleString()}</span>`;
+      return `<span>0</span>`;
+    };
+
+    const fmtPct = (n) => {
+      const num = Number(n || 0);
+      if (num > 0) return `<span class="plus">▲ ${num.toFixed(2)}%</span>`;
+      if (num < 0) return `<span class="minus">▼ ${Math.abs(num).toFixed(2)}%</span>`;
+      return `<span>0.00%</span>`;
+    };
+
+    function switchTab(id, btn) {
+      document.querySelectorAll('.tab-pane').forEach(el => el.classList.remove('active'));
+      document.querySelectorAll('.nav-btn').forEach(el => el.classList.remove('active'));
+      document.getElementById('tab-' + id).classList.add('active');
+      btn.classList.add('active');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    function renderTable(limit, btn) {
+      if (btn) {
+        document.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+      }
+      if (!CURRENT_DATA) return;
+      const rows = CURRENT_DATA.daily_table.slice(0, limit);
+      document.getElementById('dailyTableBody').innerHTML = rows.map(r => `
+        <tr>
+          <td>${r.date}</td>
+          <td>${fmtSigned(r.kp_f)}</td>
+          <td>${fmtSigned(r.kd_f)}</td>
+          <td>${fmtSigned(r.fut_f)}</td>
+          <td>${fmtSigned(r.kp_inst)}</td>
+          <td>${Number(r.val_tril).toFixed(1)}조</td>
+        </tr>
+      `).join('');
+    }
+
+    function renderAll(d) {
+      CURRENT_DATA = d;
+      document.getElementById('updatedAt').textContent = d.updated_at;
+      document.getElementById('tradeDatePill').textContent = `기준 ${d.latest_trade_date}`;
+
+      // KPI Strip
+      const k = d.kpi;
+      document.getElementById('kpiGrid').innerHTML = `
+        <div class="kpi-box">
+          <div class="kpi-label">코스피</div>
+          <div class="kpi-val">${k.kospi.toLocaleString()}</div>
+          <div class="kpi-sub">${fmtPct(k.kospi_pct)}</div>
+        </div>
+        <div class="kpi-box">
+          <div class="kpi-label">코스닥</div>
+          <div class="kpi-val">${k.kosdaq.toLocaleString()}</div>
+          <div class="kpi-sub">${fmtPct(k.kosdaq_pct)}</div>
+        </div>
+        <div class="kpi-box">
+          <div class="kpi-label">원/달러 · 예탁금</div>
+          <div class="kpi-val">${k.usdkrw.toLocaleString()}원</div>
+          <div class="kpi-sub" style="color:#38bdf8;">예탁 ${k.deposit_tril}조</div>
+        </div>
+      `;
+
+      // Score & Briefing
+      const b = d.briefing;
+      const scoreEl = document.getElementById('scoreNum');
+      const fillEl = document.getElementById('scoreFill');
+      scoreEl.textContent = b.score;
+      fillEl.style.width = `${b.score}%`;
+      if (b.score >= 75) {
+        scoreEl.style.color = '#34d399';
+        fillEl.style.background = 'linear-gradient(90deg, #10b981, #38bdf8)';
+      } else if (b.score >= 50) {
+        scoreEl.style.color = '#fbbf24';
+        fillEl.style.background = 'linear-gradient(90deg, #f59e0b, #fbbf24)';
+      } else {
+        scoreEl.style.color = '#f87171';
+        fillEl.style.background = 'linear-gradient(90deg, #ef4444, #f97316)';
+      }
+      document.getElementById('aiMiniProb').textContent = `${d.ai_ml.bull_prob_20d}%`;
+      document.getElementById('verdictTitle').textContent = b.verdict_title;
+      document.getElementById('verdictMsg').textContent = b.verdict_msg;
+      document.getElementById('todayMsg').textContent = b.today_msg;
+      document.getElementById('weekMsg').textContent = b.week_msg;
+
+      document.getElementById('checklistBox').innerHTML = b.checklist.map(c => {
+        const cls = c.status === 'PASS' ? 'pill-bull' : (c.status === 'WARN' ? 'pill-warn' : 'pill-fail');
+        const txt = c.status === 'PASS' ? '통과' : (c.status === 'WARN' ? '주의' : '미달');
+        return `
+          <div class="chk-item">
+            <div>
+              <div class="chk-title">${c.title}</div>
+              <div class="chk-detail">${c.detail}</div>
+            </div>
+            <span class="pill ${cls}">${txt}</span>
+          </div>
+        `;
+      }).join('');
+
+      // Charts & Table
+      document.getElementById('creditRatioBadge').textContent = `신용비율 ${k.credit_ratio}%`;
+      renderTable(5);
+
+      if (flowChartInst) flowChartInst.destroy();
+      flowChartInst = new Chart(document.getElementById('flowChart'), {
+        type: 'bar',
+        data: {
+          labels: d.chart.dates,
+          datasets: [
+            {
+              label: '외국인 20일 누적(억)',
+              data: d.chart.f_spot_20d,
+              type: 'line',
+              borderColor: '#38bdf8',
+              backgroundColor: 'rgba(56,189,248,0.12)',
+              borderWidth: 2.5,
+              tension: 0.3,
+              yAxisID: 'y'
+            },
+            {
+              label: '일 거래대금(조)',
+              data: d.chart.val_tril,
+              backgroundColor: 'rgba(148,163,184,0.32)',
+              borderRadius: 4,
+              yAxisID: 'y1'
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          plugins: { legend: { labels: { color: '#cbd5e1', font: { size: 11 } } } },
+          scales: {
+            x: { ticks: { color: '#94a3b8', font: { size: 10 } }, grid: { display: false } },
+            y: { position: 'left', ticks: { color: '#38bdf8', font: { size: 10 } }, grid: { color: 'rgba(51,65,85,0.4)' } },
+            y1: { position: 'right', ticks: { color: '#94a3b8', font: { size: 10 } }, grid: { drawOnChartArea: false } }
+          }
+        }
+      });
+
+      if (liqChartInst) liqChartInst.destroy();
+      liqChartInst = new Chart(document.getElementById('liqChart'), {
+        type: 'line',
+        data: {
+          labels: d.chart.dates,
+          datasets: [
+            {
+              label: '고객예탁금(조)',
+              data: d.chart.deposit_tril,
+              borderColor: '#34d399',
+              backgroundColor: 'rgba(52,211,153,0.12)',
+              fill: true,
+              tension: 0.3
+            },
+            {
+              label: '신용잔고(조)',
+              data: d.chart.credit_tril,
+              borderColor: '#fbbf24',
+              borderDash: [4, 4],
+              tension: 0.3
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          plugins: { legend: { labels: { color: '#cbd5e1', font: { size: 11 } } } },
+          scales: {
+            x: { ticks: { color: '#94a3b8', font: { size: 10 } }, grid: { display: false } },
+            y: { ticks: { color: '#94a3b8', font: { size: 10 } }, grid: { color: 'rgba(51,65,85,0.4)' } }
+          }
+        }
+      });
+
+      // History Tab
+      const h = d.history;
+      document.getElementById('cycleBadge').textContent = h.cycle_name;
+      document.getElementById('cycleDesc').textContent = h.cycle_desc;
+      document.querySelectorAll('.cycle-step').forEach(el => {
+        el.classList.toggle('active', Number(el.dataset.stage) === h.cycle_stage);
+      });
+      document.getElementById('historyMatches').innerHTML = h.top_matches.map((m, idx) => `
+        <div class="match-card">
+          <div class="match-head">
+            <div>
+              <div class="match-period">#${idx + 1} · ${m.period} (${m.region})</div>
+              <div class="match-title">${m.title}</div>
+            </div>
+            <span class="sim-badge">유사도 ${m.similarity}%</span>
+          </div>
+          <p class="verdict-desc" style="font-size:12.5px; margin-bottom:8px;">${m.match_point}</p>
+          <div class="outcome-grid">
+            <div class="outcome-box"><div class="outcome-lbl">3개월 뒤</div><div class="outcome-val">${m.after_3m}</div></div>
+            <div class="outcome-box"><div class="outcome-lbl">6개월 뒤</div><div class="outcome-val">${m.after_6m}</div></div>
+            <div class="outcome-box"><div class="outcome-lbl">1년 뒤</div><div class="outcome-val">${m.after_12m}</div></div>
+          </div>
+          <div class="lesson-box">💡 <strong>역사의 교훈:</strong> ${m.lesson}</div>
+        </div>
+      `).join('');
+
+      // AI ML Tab
+      const ai = d.ai_ml;
+      document.getElementById('mlModelBadge').textContent = ai.model_name;
+      document.getElementById('mlProbNum').textContent = `${ai.bull_prob_20d}%`;
+      document.getElementById('mlAuditAcc').textContent = `${ai.audit_accuracy}%`;
+      document.getElementById('mlComment').textContent = ai.ai_comment;
+      document.getElementById('mlMeta').textContent = `최근 자동 재학습: ${ai.last_retrained} · 학습 표본 ${ai.train_samples}일 · 검증 정확도 ${ai.val_accuracy}%`;
+
+      document.getElementById('featureBars').innerHTML = ai.feature_importance.map(f => `
+        <div class="bar-row">
+          <div class="bar-head"><span>${f.label}</span><strong>${f.weight}%</strong></div>
+          <div class="bar-track"><div class="bar-fill" style="width:${Math.min(100, f.weight * 2.5)}%"></div></div>
+        </div>
+      `).join('');
+
+      document.getElementById('auditTableBody').innerHTML = ai.audit_log.map(a => {
+        const resCls = a.result === '적중' ? 'pill-bull' : (a.result === '대기중' ? 'pill-warn' : 'pill-fail');
+        const retStr = a.actual_ret === null ? '<span style="color:var(--muted)">진행중</span>' : fmtPct(a.actual_ret);
+        return `
+          <tr>
+            <td>${a.date}</td>
+            <td>${a.pred_prob}%</td>
+            <td>${a.pred_dir}</td>
+            <td>${retStr}</td>
+            <td><span class="pill ${resCls}">${a.result}</span></td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    async function loadData(forceReload = false) {
+      try {
+        const url = './data/market_data.json' + (forceReload ? '?t=' + Date.now() : '');
+        const res = await fetch(url);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const json = await res.json();
+        renderAll(json);
+      } catch (err) {
+        // 로컬 파일로 직접 열었거나 초기 로드 실패 시 내장 스냅샷으로 안전 표시
+        renderAll(FALLBACK_DATA);
+      }
+    }
+
+    if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    }
+
+    loadData();
+  </script>
+</body>
+</html>
