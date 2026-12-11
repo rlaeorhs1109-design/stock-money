@@ -1,7 +1,7 @@
 {
-  "name": "수급 레이더 PRO v2.1 - 고신뢰 AI·적정주가 통합앱",
+  "name": "수급 레이더 PRO v2.4 - 종목명 자동코드 & AI 목표PER 수정앱",
   "short_name": "수급레이더PRO",
-  "description": "외국인 수급, 대세상승 유동성 판독, AI 자가학습 적정주가(S-RIM/PER/PBR), 100년 역사 비교, 고신뢰 타격 AI 오답노트",
+  "description": "종목명만 입력하면 6자리 코드 자동 검색, 목표PER AI 자동산출 및 직접 수정 가능",
   "start_url": "./index.html",
   "display": "standalone",
   "background_color": "#0b1120",

@@ -52,16 +52,10 @@ FEATURE_LABELS_KO = {
 
 
 def _evaluate_high_confidence(y_true, probs):
-    """
-    고신뢰 타격 필터링 평가:
-    애매한 횡보장(중간 확률)은 과감히 '관망(패스)' 처리하고,
-    AI가 강한 확신을 낸 고신뢰 구간만 따로 모아 실전 타격 적중률을 산출합니다.
-    """
     y_arr = np.asarray(y_true, dtype=int)
     p_arr = np.asarray(probs, dtype=float)
     n_total = len(y_arr)
 
-    # 임계값을 0.70/0.30 -> 0.65/0.35 -> 0.60/0.40 순으로 확인해 최소 표본(12일 이상) 확보
     chosen_thr = 0.65
     chosen_mask = np.zeros(n_total, dtype=bool)
     for thr in [0.70, 0.65, 0.62, 0.58]:
@@ -72,7 +66,6 @@ def _evaluate_high_confidence(y_true, probs):
             break
 
     if chosen_mask.sum() < 5:
-        # Fallback: 확신도 상위 25% 구간
         conf = np.abs(p_arr - 0.5)
         cutoff = np.quantile(conf, 0.75)
         chosen_mask = conf >= cutoff
@@ -92,7 +85,6 @@ def _evaluate_high_confidence(y_true, probs):
 
 
 def _classify_signal(prob_pct, thr_pct):
-    """고신뢰 필터 기준 현재 시그널 등급 판정"""
     low_thr = 100 - thr_pct
     if prob_pct >= thr_pct:
         return ("고신뢰 매수 타격", "HIGH_BULL")
@@ -103,13 +95,6 @@ def _classify_signal(prob_pct, thr_pct):
 
 
 def run_self_learning_ml(feat_df, log_path="data/ai_predictions_log.csv"):
-    """
-    Walk-Forward 자가 학습 ML 엔진 (v2.1):
-    - 3~4년 확장 표본 + 수급/밸류에이션 13개 피처
-    - 확률 보정(Calibration) 적용으로 과신 방지
-    - 전체 구간 정확도 + 🔥 고신뢰 타격 적중률 투명 분리 공개
-    - 20거래일 뒤 자동 채점(오답노트)
-    """
     df = feat_df.copy()
     for c in FEATURE_COLS:
         if c not in df.columns:
@@ -121,7 +106,7 @@ def run_self_learning_ml(feat_df, log_path="data/ai_predictions_log.csv"):
 
     if len(train_df) < 80:
         return {
-            "model_name": "LightGBM + RF v2.1 (고신뢰 필터)",
+            "model_name": "LightGBM + RF v2.4 (고신뢰 필터)",
             "last_retrained": datetime.now().strftime("%Y-%m-%d"),
             "bull_prob_20d": 50.0,
             "signal_label": "데이터 축적 중",
@@ -143,7 +128,6 @@ def run_self_learning_ml(feat_df, log_path="data/ai_predictions_log.csv"):
     X = train_df[FEATURE_COLS]
     y = train_df["target_bull_20d"].astype(int)
 
-    # 최근 25% 시계열 홀드아웃 검증셋 (미래 누수 완전 차단)
     split_idx = int(len(X) * 0.75)
     X_tr, X_val = X.iloc[:split_idx], X.iloc[split_idx:]
     y_tr, y_val = y.iloc[:split_idx], y.iloc[split_idx:]
@@ -163,17 +147,16 @@ def run_self_learning_ml(feat_df, log_path="data/ai_predictions_log.csv"):
                 random_state=42,
                 verbose=-1,
             )
-            lbl = "LightGBM + RF v2.1 (고신뢰 보정)"
+            lbl = "LightGBM + RF v2.4 (고신뢰 보정)"
         else:
             gb_m = GradientBoostingClassifier(
                 n_estimators=140, max_depth=3, learning_rate=0.04, random_state=42
             )
-            lbl = "GradientBoosting + RF v2.1 (고신뢰 보정)"
+            lbl = "GradientBoosting + RF v2.4 (고신뢰 보정)"
         return rf_m, gb_m, lbl
 
     rf_base, gb_base, model_label = make_models()
 
-    # 확률 보정(Platt Sigmoid Calibration) 적용
     try:
         rf_cal = CalibratedClassifierCV(rf_base, method="sigmoid", cv=3)
         gb_cal = CalibratedClassifierCV(gb_base, method="sigmoid", cv=3)
@@ -189,7 +172,6 @@ def run_self_learning_ml(feat_df, log_path="data/ai_predictions_log.csv"):
     val_acc = round(float(accuracy_score(y_val, val_pred)) * 100.0, 1)
     hc_stats = _evaluate_high_confidence(y_val, val_prob)
 
-    # 전체 가용 데이터로 최종 재학습 (피처 중요도 추출용 + 보정 예측용)
     rf_full, gb_full, _ = make_models()
     rf_full.fit(X, y)
     gb_full.fit(X, y)
@@ -214,7 +196,6 @@ def run_self_learning_ml(feat_df, log_path="data/ai_predictions_log.csv"):
     bull_prob_pct = round(latest_prob * 100.0, 1)
     sig_label, sig_code = _classify_signal(bull_prob_pct, hc_stats["high_conf_threshold_pct"])
 
-    # XAI 피처 기여도 추출
     rf_imp = rf_full.feature_importances_
     gb_imp = gb_full.feature_importances_
     gb_imp = gb_imp / (gb_imp.sum() + 1e-9)
@@ -239,7 +220,6 @@ def run_self_learning_ml(feat_df, log_path="data/ai_predictions_log.csv"):
     )
     imp_top = all_imp[:7]
 
-    # 오답노트 로그 업데이트
     latest_date_str = df.index[-1].strftime("%Y-%m-%d")
     latest_kospi = round(float(df["kospi_close"].iloc[-1]), 2)
 

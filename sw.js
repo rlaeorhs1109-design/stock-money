@@ -1,4 +1,4 @@
-const CACHE_NAME = 'flowradar-pro-v2.2';
+const CACHE_NAME = 'flowradar-pro-v2.4';
 const ASSETS = ['./', './index.html', './manifest.json', './icon.svg'];
 
 self.addEventListener('install', (e) => {
