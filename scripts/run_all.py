@@ -16,11 +16,69 @@ from valuation_engine import analyze_watchlist, evaluate_market_valuation, scan_
 KST = timezone(timedelta(hours=9))
 
 
+def _print_collection_diagnostics(feat_df):
+    """데이터 수집 단계별 건수 및 최근 5거래일 외국인/기관 합계 진단 로그 출력"""
+    stats = getattr(feat_df, "attrs", {}).get("collection_stats", {}) or {}
+    kp_idx = stats.get("kospi_index", {})
+    kd_idx = stats.get("kosdaq_index", {})
+    tval = stats.get("trading_value", {})
+    inv = stats.get("investor_trend", {})
+    liq = stats.get("liquidity", {})
+    mac = stats.get("macro", {})
+
+    recent_5 = feat_df.tail(5)
+    kp_f_5d = float(recent_5["kp_foreign"].sum())
+    kd_f_5d = float(recent_5["kd_foreign"].sum())
+    fut_f_5d = float(recent_5["fut_foreign"].sum())
+    kp_inst_5d = float(recent_5["kp_inst"].sum())
+    kd_inst_5d = float(recent_5["kd_inst"].sum())
+    val_avg_5d = float(recent_5["total_val_tril"].mean())
+
+    latest = feat_df.iloc[-1]
+    latest_dt = feat_df.index[-1].strftime("%Y-%m-%d")
+    dep_tril = float(latest["deposit"]) / 10000.0
+    cred_tril = float(latest["credit"]) / 10000.0
+    cred_rat = float(latest["credit_ratio"])
+
+    print("  ── [수집 진단 리포트] ─────────────────────────────────────")
+    print(
+        f"  · 타임라인: {len(feat_df)}거래일 (최신 거래일 {latest_dt}) | "
+        f"지수 KOSPI {kp_idx.get('rows', 0)}건({kp_idx.get('source', '-')}) / "
+        f"KOSDAQ {kd_idx.get('rows', 0)}건({kd_idx.get('source', '-')})"
+    )
+    print(
+        f"  · 거래대금: KOSPI {tval.get('kospi_rows', 0)}건 / KOSDAQ {tval.get('kosdaq_rows', 0)}건 "
+        f"(소스: {tval.get('source', '-')}, 최신: {tval.get('latest', '-')})"
+    )
+    print(
+        f"  · 투자자수급: KOSPI {inv.get('kospi_rows', 0)}건({inv.get('kospi_source', '-')}, 최신 {inv.get('kospi_latest', '-')}) | "
+        f"KOSDAQ {inv.get('kosdaq_rows', 0)}건({inv.get('kosdaq_source', '-')}) | "
+        f"선물 {inv.get('futures_rows', 0)}건({inv.get('futures_source', '-')})"
+    )
+    print(
+        f"  · 증시자금: 예탁금/신용 {liq.get('rows', 0)}건 (소스: {liq.get('source', '-')}, 최신 공시일: {liq.get('latest', '-')}) | "
+        f"매크로 환율 {mac.get('usdkrw_valid', 0)}건 / 미국채 {mac.get('us10y_valid', 0)}건 / S&P500 {mac.get('sp500_valid', 0)}건"
+    )
+    if inv.get("carried_latest_flow"):
+        print("  · [안전장치] 최신 거래일 투자자 수급 미집계(0) 감지 → 직전 유효 거래일 값으로 보완 적용됨")
+    print(
+        f"  · 최근 5거래일 수급 합계: 코스피 외국인 {kp_f_5d:+,.0f}억 | 코스닥 외국인 {kd_f_5d:+,.0f}억 | "
+        f"선물 외국인 {fut_f_5d:+,.0f}억 | 코스피 기관 {kp_inst_5d:+,.0f}억 | 코스닥 기관 {kd_inst_5d:+,.0f}억"
+    )
+    print(
+        f"  · 최근 5일 평균 거래대금: {val_avg_5d:.2f}조 | 최신 예탁금 {dep_tril:.2f}조 / 신용 {cred_tril:.2f}조 (신용비율 {cred_rat:.1f}%)"
+    )
+    if abs(kp_f_5d) <= 1e-6 and abs(kp_inst_5d) <= 1e-6 and abs(fut_f_5d) <= 1e-6:
+        print("  ⚠️ [경고] 최근 5거래일 외국인·기관·선물 수급 합계가 모두 0억입니다. 네이버 API 응답 상태를 점검하세요.")
+    print("  ──────────────────────────────────────────────────────────")
+
+
 def main():
     os.makedirs("data", exist_ok=True)
     print("▶ [1/6] 3.5년치 수급·거래대금·시장밸류, 예탁금/신용, 글로벌 매크로 수집 중...")
     raw_df = fetch_krx_flow_data(days=1250)
     feat_df = build_features(raw_df)
+    _print_collection_diagnostics(feat_df)
     feat_df.to_csv("data/history_features.csv", encoding="utf-8-sig")
 
     print("▶ [2/6] 일타 강사 3단 브리핑 및 4대 유동성 점수 계산 중...")
@@ -126,7 +184,7 @@ def main():
 
     print(
         f"\n✅ 완료! ({output['updated_at']}) 전수스캔 {sector_top10_pack['scanned_universe_count']}종목 → "
-        f"섹터별 TOP10 생성 · 브리핑 엔진: {gemini_coach_meta['engine_label']} ({gemini_coach_meta['status']})"
+        f"섹터별 TOP10 생성 · 유동성 {briefing['score']}점 · 브리핑 엔진: {gemini_coach_meta['engine_label']} ({gemini_coach_meta['status']})"
     )
 
 
