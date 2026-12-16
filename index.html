@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0b1120" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>수급 레이더 PRO v2.8</title>
+  <title>수급 레이더 PRO v2.9</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" href="./icon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="./icon.svg" />
@@ -75,6 +75,7 @@
     .pill-warn { background: rgba(245, 158, 11, 0.18); color: #fbbf24; border: 1px solid rgba(251, 191, 36, 0.35); }
     .pill-fail { background: rgba(239, 68, 68, 0.18); color: #f87171; border: 1px solid rgba(248, 113, 113, 0.35); }
     .pill-val { background: rgba(167, 139, 250, 0.18); color: #c4b5fd; border: 1px solid rgba(167, 139, 250, 0.38); }
+    .pill-gemini { background: linear-gradient(135deg, rgba(56, 189, 248, 0.22), rgba(167, 139, 250, 0.24)); color: #e0f2fe; border: 1px solid rgba(125, 211, 252, 0.45); }
     .pill-neutral { background: rgba(148, 163, 184, 0.16); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.32); }
 
     .hero { background: linear-gradient(160deg, #162340 0%, #10192d 100%); border: 1px solid #2b3f6b; }
@@ -99,6 +100,22 @@
     .brief-block:last-child { margin-bottom: 0; }
     .brief-tag { font-size: 11px; font-weight: 800; color: var(--accent); margin-bottom: 5px; }
     .brief-text { font-size: 13.5px; line-height: 1.62; color: #e2e8f0; margin: 0; }
+    .coach-action-list { list-style: none; padding: 0; margin: 6px 0 0; display: flex; flex-direction: column; gap: 7px; }
+    .coach-action-list li {
+      font-size: 12.8px; line-height: 1.55; color: #e2e8f0;
+      background: rgba(11, 17, 32, 0.55); border: 1px solid rgba(56, 189, 248, 0.18);
+      border-radius: 10px; padding: 8px 10px;
+    }
+    .audit-coach-banner {
+      background: linear-gradient(150deg, rgba(56, 189, 248, 0.1), rgba(139, 92, 246, 0.12));
+      border: 1px solid rgba(125, 211, 252, 0.3);
+      border-radius: 12px; padding: 11px 12px; margin-bottom: 12px;
+      font-size: 12.5px; line-height: 1.58; color: #e2e8f0;
+    }
+    .audit-coach-head {
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+      margin-bottom: 6px; font-size: 11px; font-weight: 800; color: #7dd3fc;
+    }
 
     .chk-item {
       display: flex; justify-content: space-between; align-items: center; gap: 10px;
@@ -299,7 +316,7 @@
   <header>
     <div class="brand">
       <span>📡 수급 레이더</span>
-      <span class="pro">PRO v2.8</span>
+      <span class="pro">PRO v2.9</span>
     </div>
     <div class="meta-right">
       <span id="updatedAt">로딩 중...</span>
@@ -343,7 +360,7 @@
       <div class="card">
         <div class="card-title">
           <span>🎓 일타 강사 시황 브리핑</span>
-          <span style="font-size:11px; color:var(--muted);">자동 분석 엔진</span>
+          <span id="coachEngineBadge" class="pill pill-neutral">자동 분석 엔진</span>
         </div>
         <div class="brief-block">
           <div class="brief-tag">📌 오늘 상황은 이렇습니다</div>
@@ -353,7 +370,27 @@
           <div class="brief-tag" style="color:#a5b4fc;">📆 이번 주 수급 흐름</div>
           <p class="brief-text" id="weekMsg"></p>
         </div>
+        <div class="brief-block" id="stockSectorBlock" style="border-left-color:#34d399; display:none;">
+          <div class="brief-tag" style="color:#6ee7b7;">💎 관심종목 & 섹터 TOP 10 핵심</div>
+          <p class="brief-text" id="stockSectorMsg"></p>
+        </div>
+        <div class="brief-block" id="auditLearningBriefBlock" style="border-left-color:#f59e0b; display:none;">
+          <div class="brief-tag" style="color:#fcd34d;">📝 20거래일 오답노트 반영 학습 코멘트</div>
+          <p class="brief-text" id="auditLearningBriefMsg"></p>
+        </div>
+        <div class="brief-block" id="coachActionBlock" style="border-left-color:#a78bfa; display:none;">
+          <div class="brief-tag" style="color:#c4b5fd;">🧭 초보자 오늘의 대응 3원칙</div>
+          <ul class="coach-action-list" id="coachActionList"></ul>
+        </div>
       </div>
+
+      <details class="guide-box" id="coachGlossaryBox" style="display:none;">
+        <summary>
+          <span>📚 초보자 10초 용어 해설 (오늘 핵심 지표 쉽게 읽기)</span>
+          <span class="pill pill-gemini">일타강사 노트</span>
+        </summary>
+        <div class="guide-body" id="coachGlossaryList"></div>
+      </details>
 
       <div class="card">
         <div class="card-title"><span>✅ 대세상승 4대 핵심 체크리스트</span></div>
@@ -548,7 +585,6 @@
         </div>
         <div id="historyMatches"></div>
       </div>
-    </section>
 
       <hr style='border:0; border-top:1px solid var(--border); margin:18px 0 14px;' />
       <div class="card hero">
@@ -608,7 +644,17 @@
       </div>
 
       <div class="card">
-        <div class="card-title"><span>📝 AI 자가 채점 오답노트 (20거래일 뒤 검증)</span></div>
+        <div class="card-title">
+          <span>📝 AI 자가 채점 오답노트 (20거래일 뒤 검증)</span>
+          <span id="auditStatsBadge" class="pill pill-neutral">검증 누적</span>
+        </div>
+        <div id="aiAuditCoachBox" class="audit-coach-banner" style="display:none;">
+          <div class="audit-coach-head">
+            <span>🎓 오답노트 반영 학습형 코멘트</span>
+            <span id="aiAuditCoachTag" class="pill pill-neutral" style="font-size:10px; padding:2px 7px;">규칙·ML 폴백</span>
+          </div>
+          <div id="aiAuditCoachMsg"></div>
+        </div>
         <div class="tbl-wrap">
           <table>
             <thead>
@@ -676,6 +722,12 @@
     let flowChartInst = null;
     let liqChartInst = null;
     let lookupTimer = null;
+
+    const escapeHtml = (str) => String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
 
     const fmtSigned = (n) => {
       const num = Number(n || 0);
@@ -1287,6 +1339,65 @@
       document.getElementById('todayMsg').textContent = b.today_msg;
       document.getElementById('weekMsg').textContent = b.week_msg;
 
+      const coachMeta = d.gemini_coach || {};
+      const isGemini = b.coach_source === 'gemini' || coachMeta.status === 'SUCCESS';
+      const coachBadgeEl = document.getElementById('coachEngineBadge');
+      if (coachBadgeEl) {
+        coachBadgeEl.className = 'pill ' + (isGemini ? 'pill-gemini' : 'pill-neutral');
+        coachBadgeEl.textContent = isGemini
+          ? `✨ ${b.coach_badge || 'Gemini 일타강사'}`
+          : (b.coach_badge || coachMeta.engine_label || '규칙·ML 폴백 엔진');
+      }
+
+      const ssBlock = document.getElementById('stockSectorBlock');
+      const ssMsgEl = document.getElementById('stockSectorMsg');
+      if (ssBlock && ssMsgEl) {
+        if (b.stock_sector_msg) {
+          ssMsgEl.textContent = b.stock_sector_msg;
+          ssBlock.style.display = 'block';
+        } else {
+          ssBlock.style.display = 'none';
+        }
+      }
+
+      const auditBriefText = b.audit_learning_note || (d.ai_ml && d.ai_ml.audit_learning_comment) || '';
+      const abBlock = document.getElementById('auditLearningBriefBlock');
+      const abMsgEl = document.getElementById('auditLearningBriefMsg');
+      if (abBlock && abMsgEl) {
+        if (auditBriefText) {
+          abMsgEl.textContent = auditBriefText;
+          abBlock.style.display = 'block';
+        } else {
+          abBlock.style.display = 'none';
+        }
+      }
+
+      const actBlock = document.getElementById('coachActionBlock');
+      const actList = document.getElementById('coachActionList');
+      if (actBlock && actList) {
+        if (Array.isArray(b.action_guide) && b.action_guide.length) {
+          actList.innerHTML = b.action_guide
+            .map((item, idx) => `<li><strong style="color:#c4b5fd;">${idx + 1}.</strong> ${escapeHtml(item)}</li>`)
+            .join('');
+          actBlock.style.display = 'block';
+        } else {
+          actBlock.style.display = 'none';
+        }
+      }
+
+      const glBox = document.getElementById('coachGlossaryBox');
+      const glList = document.getElementById('coachGlossaryList');
+      if (glBox && glList) {
+        if (Array.isArray(b.beginner_glossary) && b.beginner_glossary.length) {
+          glList.innerHTML = b.beginner_glossary
+            .map(g => `<div class="guide-item"><strong>💡 ${escapeHtml(g.term)}</strong>${escapeHtml(g.easy_explain)}</div>`)
+            .join('');
+          glBox.style.display = 'block';
+        } else {
+          glBox.style.display = 'none';
+        }
+      }
+
       if (d.valuation && d.valuation.market) {
         const mv = d.valuation.market;
         document.getElementById('homeValSummary').textContent =
@@ -1451,6 +1562,35 @@
           </div>
         `;
       }).join('');
+
+      const auditStats = ai.audit_stats || null;
+      const auditBadgeEl = document.getElementById('auditStatsBadge');
+      if (auditBadgeEl) {
+        if (auditStats) {
+          auditBadgeEl.textContent = `적중 ${auditStats.hits} · 오답 ${auditStats.misses} · 대기 ${auditStats.pending}`;
+          auditBadgeEl.className = 'pill ' + (auditStats.graded_total > 0 ? 'pill-bull' : 'pill-warn');
+        } else {
+          auditBadgeEl.textContent = `기록 ${(ai.audit_log || []).length}건`;
+          auditBadgeEl.className = 'pill pill-neutral';
+        }
+      }
+      const aiAuditBox = document.getElementById('aiAuditCoachBox');
+      const aiAuditMsg = document.getElementById('aiAuditCoachMsg');
+      const aiAuditTag = document.getElementById('aiAuditCoachTag');
+      const auditComment = ai.audit_learning_comment || b.audit_learning_note || '';
+      if (aiAuditBox && aiAuditMsg) {
+        if (auditComment) {
+          aiAuditMsg.textContent = auditComment;
+          if (aiAuditTag) {
+            const aiIsGemini = ai.coach_source === 'gemini' || isGemini;
+            aiAuditTag.className = 'pill ' + (aiIsGemini ? 'pill-gemini' : 'pill-neutral');
+            aiAuditTag.textContent = aiIsGemini ? '✨ Gemini 학습 반영' : '규칙·ML 폴백';
+          }
+          aiAuditBox.style.display = 'block';
+        } else {
+          aiAuditBox.style.display = 'none';
+        }
+      }
 
       document.getElementById('auditTableBody').innerHTML = ai.audit_log.map(a => {
         const resCls = (a.result === '고신뢰적중' || a.result === '적중')
