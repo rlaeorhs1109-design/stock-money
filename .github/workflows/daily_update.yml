@@ -26,7 +26,10 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Run FlowRadar PRO Pipeline (Data + History + ML Self-Learning)
+      - name: Run FlowRadar PRO Pipeline (Data + History + ML + Gemini Coach)
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
         run: |
           python scripts/run_all.py
 
