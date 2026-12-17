@@ -15,7 +15,23 @@ from engine import (
 )
 from gemini_coach import generate_gemini_learning_briefing
 from history_matcher import match_historical_regimes
-from valuation_engine import analyze_watchlist, evaluate_market_valuation, scan_ai_undervalued_by_sector
+
+try:
+    from valuation_engine import (
+        analyze_watchlist,
+        evaluate_market_valuation,
+        scan_ai_undervalued_by_sector,
+    )
+except ImportError:
+    analyze_watchlist = None
+    evaluate_market_valuation = None
+    scan_ai_undervalued_by_sector = None
+
+# 개별 종목 적정주가 및 섹터 TOP 10 스캔은 번외 앱 '추적 레이더(track-radar)'로 이관됨.
+# 수급·유동성 배치 보호를 위해 기본 비활성화하며, 필요 시 환경변수 ENABLE_STOCK_VALUATION_SCAN=true 로만 재활성화 가능.
+ENABLE_STOCK_VALUATION_SCAN = (
+    os.environ.get("ENABLE_STOCK_VALUATION_SCAN", "false").strip().lower() == "true"
+)
 
 try:
     from ml_engine import run_self_learning_ml
@@ -52,6 +68,38 @@ def _load_existing_ai_ml_fallback(market_json_path="data/market_data.json"):
         "audit_accuracy": 0.0,
         "audit_total": 0,
         "audit_log": [],
+    }
+
+
+def _fallback_market_valuation(feat_df):
+    """valuation_engine 미로드/오류 시에도 market_data.json 시장 밸류 스키마를 보존하는 안전 폴백"""
+    latest = feat_df.iloc[-1]
+    per = round(float(latest.get("kp_per", 11.5)), 2)
+    pbr = round(float(latest.get("kp_pbr", 0.95)), 2)
+    div = round(float(latest.get("kp_div", 2.1)), 2)
+    us10y = round(float(latest.get("us10y", 4.2)), 2)
+    ey = round(100.0 / per, 2) if per > 0 else 8.5
+    yg = round(ey - us10y, 2)
+    return {
+        "kospi_per": per,
+        "kospi_pbr": pbr,
+        "kospi_div": div,
+        "earnings_yield": ey,
+        "us10y": us10y,
+        "yield_gap": yg,
+        "valuation_score": 50,
+        "grade": "적정 밸류에이션 (실적 장세)",
+        "status": "WARN",
+        "comment": f"코스피 PBR {pbr:.2f}배, PER {per:.1f}배, 일드갭 {yg:+.2f}%p 구간입니다.",
+    }
+
+
+def _empty_sector_top10_pack(top_n=10):
+    return {
+        "scanned_universe_count": 0,
+        "deep_analyzed_count": 0,
+        "top_n_per_sector": top_n,
+        "by_sector": {"all": [], "semi": [], "battery": [], "ind": [], "fin": [], "bio": []},
     }
 
 
@@ -143,15 +191,37 @@ def main():
     briefing = generate_instructor_briefing(feat_df)
     _print_collection_diagnostics(feat_df, briefing=briefing)
 
-    print("▶ [3/6] 시장 밸류에이션, 관심종목 적정주가 & 상장 전수→섹터별 TOP10 AI 발굴 중...")
+    print("▶ [3/6] 코스피 시장 밸류에이션 산출 (개별 종목 적정주가는 추적 레이더로 이관됨)...")
     latest_date_str = feat_df.index[-1].strftime("%Y-%m-%d")
-    market_val = evaluate_market_valuation(feat_df)
-    watchlist_val = analyze_watchlist(
-        watchlist_path="data/watchlist.json", latest_trade_date=latest_date_str
-    )
-    sector_top10_pack = scan_ai_undervalued_by_sector(
-        watchlist_path="data/watchlist.json", top_n=10
-    )
+    try:
+        if evaluate_market_valuation is not None:
+            market_val = evaluate_market_valuation(feat_df)
+        else:
+            market_val = _fallback_market_valuation(feat_df)
+    except Exception as e:
+        print(f"  · [경고] 시장 밸류에이션 계산 예외 → 안전 폴백 적용: {e}")
+        market_val = _fallback_market_valuation(feat_df)
+
+    # 개별 종목 적정주가 · 섹터 TOP 10 스캔은 '추적 레이더(track-radar)'로 이관하여 본판 배치에서 분리
+    watchlist_val = []
+    sector_top10_pack = _empty_sector_top10_pack(top_n=10)
+    if ENABLE_STOCK_VALUATION_SCAN:
+        if analyze_watchlist is not None:
+            try:
+                watchlist_val = analyze_watchlist(
+                    watchlist_path="data/watchlist.json", latest_trade_date=latest_date_str
+                )
+            except Exception as e:
+                print(f"  · [경고] 관심종목 적정주가 계산 실패(수급 배치 계속 진행): {e}")
+        if scan_ai_undervalued_by_sector is not None:
+            try:
+                sector_top10_pack = scan_ai_undervalued_by_sector(
+                    watchlist_path="data/watchlist.json", top_n=10
+                )
+            except Exception as e:
+                print(f"  · [경고] 섹터별 TOP 10 스캔 실패(수급 배치 계속 진행): {e}")
+    else:
+        print("  · [이관 완료] 개별 종목 적정주가·섹터 TOP 10 스캔 비활성화 (추적 레이더 이관, 수급 배치 보호)")
 
     print("▶ [4/6] 100년 매크로 & 한국 증시 역대 변곡점 유사국면 매칭 중...")
     history_result = match_historical_regimes(feat_df)
@@ -246,8 +316,9 @@ def main():
         json.dump(output, f, ensure_ascii=False, indent=2)
 
     print(
-        f"\n✅ 완료! ({output['updated_at']}, 기준일 {latest_date_str}) 전수스캔 {sector_top10_pack['scanned_universe_count']}종목 → "
-        f"섹터별 TOP10 생성 · 유동성 {briefing['score']}/100점 · 브리핑 엔진: {gemini_coach_meta['engine_label']} ({gemini_coach_meta['status']})"
+        f"\n✅ 완료! ({output['updated_at']}, 기준일 {latest_date_str}) "
+        f"시장밸류 PBR {market_val['kospi_pbr']}배/PER {market_val['kospi_per']}배 · "
+        f"유동성 {briefing['score']}/100점 · 브리핑 엔진: {gemini_coach_meta['engine_label']} ({gemini_coach_meta['status']})"
     )
 
 

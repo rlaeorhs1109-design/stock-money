@@ -1,4 +1,4 @@
-const CACHE_NAME = 'flowradar-pro-v2.9.1';
+const CACHE_NAME = 'flowradar-pro-v2.10';
 const ASSETS = ['./', './index.html', './manifest.json', './icon.svg'];
 
 self.addEventListener('install', (e) => {
@@ -16,7 +16,7 @@ self.addEventListener('activate', (e) => {
 });
 
 self.addEventListener('fetch', (e) => {
-  if (e.request.url.includes('market_data.json') || e.request.url.includes('watchlist.json')) {
+  if (e.request.url.includes('market_data.json')) {
     e.respondWith(
       fetch(e.request)
         .then((res) => {
