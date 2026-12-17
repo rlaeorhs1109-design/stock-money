@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import time
@@ -13,6 +14,7 @@ from bs4 import BeautifulSoup
 warnings.filterwarnings("ignore")
 
 KST = timezone(timedelta(hours=9))
+DEFAULT_TARGET_TRADE_DATE = "2026-12-16"
 
 HEADERS = {
     "User-Agent": (
@@ -45,6 +47,26 @@ PENSION_GUBUN_CODES = ("6000", "7000")
 
 def _now_kst():
     return datetime.now(KST)
+
+
+def resolve_target_trade_date(target_date=None):
+    """
+    수집 기준일 결정:
+    - 명시적 target_date 또는 환경변수 TARGET_TRADE_DATE 사용 (기본값: '2026-12-16' 장마감 기준)
+    - 'auto' 지정 시 KST 현재 기준 최신 마감 거래일 자동 사용
+    """
+    raw = (
+        target_date
+        if target_date is not None
+        else os.environ.get("TARGET_TRADE_DATE", DEFAULT_TARGET_TRADE_DATE)
+    )
+    raw_str = str(raw or "").strip()
+    if not raw_str or raw_str.lower() == "auto":
+        return None
+    dt = _parse_kr_date(raw_str)
+    if dt is None:
+        return None
+    return pd.Timestamp(dt)
 
 
 def _to_float(val, default=np.nan):
@@ -120,16 +142,23 @@ def fetch_naver_index_prices(session, code="KOSPI", pages=15, page_size=60):
     records = []
     cursor = None
     max_pages = max(10, int(pages))
-    for _ in range(max_pages):
+    for page_idx in range(max_pages):
         url = f"https://stock.naver.com/api/stockSecurity/indices/v2/domestic/{code}/daily-prices?size=100"
         if cursor:
             url += f"&cursor={cursor}"
         try:
             res = session.get(url, headers=STOCK_API_HEADERS, timeout=12)
             if res.status_code != 200:
+                if page_idx == 0:
+                    print(f"    [로그] 지수({code}) 신규 API HTTP {res.status_code}: {res.text[:160]}")
                 break
             data = res.json()
             items = data.get("items") if isinstance(data, dict) else None
+            if page_idx == 0 and items:
+                print(
+                    f"    [원문샘플] 지수({code}) keys={list(items[0].keys())} | "
+                    f"row0={json.dumps(items[0], ensure_ascii=False)[:180]}"
+                )
             if not items:
                 break
             for item in items:
@@ -254,6 +283,8 @@ def fetch_naver_index_trading_value(session, code="KOSPI", pages=12):
         try:
             res = session.get(url, headers=HEADERS, timeout=10)
             if res.status_code != 200:
+                if page == 1:
+                    print(f"    [로그] 구형 거래대금({code}) HTTP {res.status_code}")
                 break
             soup = BeautifulSoup(_decode_naver_html(res), "html.parser")
             rows = soup.select("table.type_1 tr")
@@ -364,10 +395,23 @@ def fetch_naver_investor_trend(session, sosok="01", pages=16, bizdate=None):
         )
         try:
             res = session.get(url, headers=STOCK_API_HEADERS, timeout=12)
+            if page_idx == 0:
+                print(
+                    f"    [응답원문] 투자자수급({market_type}, bizdate={bizdate_str}) "
+                    f"HTTP {res.status_code} | len={len(res.text)} | snippet={res.text[:180]}"
+                )
             if res.status_code != 200:
                 break
             data = res.json()
             content = data if isinstance(data, list) else (data.get("content") or [])
+            if page_idx == 0 and content:
+                c0 = content[0]
+                gubuns = [str(x.get("investorGubun")) for x in (c0.get("netAmounts") or [])]
+                sample_parsed = _parse_trend_daily_item(c0, market_type)
+                print(
+                    f"    [파싱구조] 투자자수급({market_type}) row0 bizdate={c0.get('bizdate')} | "
+                    f"investorGubun={gubuns} | parsed={sample_parsed}"
+                )
             if not content:
                 break
             for item in content:
@@ -392,8 +436,10 @@ def fetch_naver_investor_trend(session, sosok="01", pages=16, bizdate=None):
         try:
             url = f"https://m.stock.naver.com/api/index/{market_type}/integration"
             res = session.get(url, headers=STOCK_API_HEADERS, timeout=10)
+            print(f"    [백업응답] 모바일 수급({market_type}) HTTP {res.status_code}")
             if res.status_code == 200:
                 deal = (res.json() or {}).get("dealTrendInfo") or {}
+                print(f"    [백업원문] 모바일 수급({market_type}) dealTrendInfo={json.dumps(deal, ensure_ascii=False)}")
                 dt = _parse_kr_date(deal.get("bizdate"))
                 f_val = _to_float(deal.get("foreignValue"), default=np.nan)
                 i_val = _to_float(deal.get("institutionalValue"), default=np.nan)
@@ -421,6 +467,8 @@ def fetch_naver_investor_trend(session, sosok="01", pages=16, bizdate=None):
         )
         try:
             res = session.get(url, headers=legacy_headers, timeout=10)
+            if page == 1:
+                print(f"    [백업응답] 구형 투자자수급({market_type}) HTTP {res.status_code}")
             if res.status_code != 200:
                 break
             soup = BeautifulSoup(_decode_naver_html(res), "html.parser")
@@ -432,6 +480,8 @@ def fetch_naver_investor_trend(session, sosok="01", pages=16, bizdate=None):
                     dt = _parse_kr_date(cols[0])
                     if dt is None:
                         continue
+                    if found == 0 and page == 1:
+                        print(f"    [백업테이블] 구형 수급({market_type}) cols={cols[:10]}")
                     f_val = _to_float(cols[2], default=np.nan)
                     i_val = _to_float(cols[3], default=np.nan)
                     p_val = _to_float(cols[9], default=0.0) if len(cols) >= 10 else 0.0
@@ -477,10 +527,22 @@ def fetch_liquidity_data(session, pages=16):
         )
         try:
             res = session.get(url, headers=STOCK_API_HEADERS, timeout=12)
+            if page_idx == 0:
+                print(
+                    f"    [응답원문] 증시자금(trendDeposit) HTTP {res.status_code} | "
+                    f"len={len(res.text)} | snippet={res.text[:180]}"
+                )
             if res.status_code != 200:
                 break
             data = res.json()
             content = data if isinstance(data, list) else (data.get("content") or [])
+            if page_idx == 0 and content:
+                c0 = content[0]
+                print(
+                    f"    [파싱구조] 증시자금 row0 keys={list(c0.keys())[:8]} | "
+                    f"bizdate={c0.get('bizdate')}, customerDeposit={c0.get('customerDeposit')}억, "
+                    f"creditLoan={c0.get('creditLoan')}억"
+                )
             if not content:
                 break
             for item in content:
@@ -514,6 +576,7 @@ def fetch_liquidity_data(session, pages=16):
             f"?startDate={start_s}&endDate={end_s}"
         )
         res = session.get(url, headers=STOCK_API_HEADERS, timeout=12)
+        print(f"    [백업응답] 증시자금(chart) HTTP {res.status_code} | snippet={res.text[:160]}")
         if res.status_code == 200:
             arr = res.json()
             if isinstance(arr, list):
@@ -536,6 +599,8 @@ def fetch_liquidity_data(session, pages=16):
         url = f"https://finance.naver.com/sise/sise_deposit.naver?&page={page}"
         try:
             res = session.get(url, headers=HEADERS, timeout=10)
+            if page == 1:
+                print(f"    [백업응답] 구형 예탁금 HTTP {res.status_code}")
             if res.status_code != 200:
                 break
             soup = BeautifulSoup(_decode_naver_html(res), "html.parser")
@@ -547,6 +612,8 @@ def fetch_liquidity_data(session, pages=16):
                     dt = _parse_kr_date(cols[0])
                     if dt is None:
                         continue
+                    if found == 0 and page == 1:
+                        print(f"    [백업테이블] 구형 예탁금 cols={cols[:6]}")
                     deposit = _to_float(cols[1], default=np.nan)
                     credit = _to_float(cols[3], default=np.nan)
                     if not np.isnan(deposit) and deposit > 0:
@@ -667,13 +734,11 @@ def _align_flow_series(index, live_df, col_name, backup_df=None, backup_col=None
 
     if backup_df is not None and not backup_df.empty and backup_col and backup_col in backup_df.columns:
         b_s = pd.to_numeric(backup_df[backup_col], errors="coerce").reindex(index)
-        # 이전 백업에 실제 0이 아닌 유의미한 값이 있을 때만 결측 보완에 사용
         if (b_s.fillna(0.0).abs() > 1e-6).sum() > 0:
             if s.notna().sum() == 0:
                 used_source = "backup_csv"
             s = s.fillna(b_s)
 
-    # 최신 거래일(또는 최근 1~5일) 결측 시 직전 유효 거래일 값으로 안전 보완 (0.0 붕괴 방지)
     s = s.ffill(limit=5)
     return s.fillna(0.0), used_source
 
@@ -701,19 +766,21 @@ def _guard_all_zero_recent_flows(df):
     return False
 
 
-def fetch_krx_flow_data(days=1250, backup_csv_path="data/history_features.csv"):
+def fetch_krx_flow_data(days=1250, backup_csv_path="data/history_features.csv", target_date=None):
     """
-    [v2.9 무인증 통합 수집기 — stock.naver.com 신규 JSON API + 다중 폴백 안전장치]
-    구형 finance.naver.com HTML 410 폐기 및 Next.js 전환에 대응하여
-    stock.naver.com 공식 JSON API를 우선 사용하고, 누락·장애 시 백업 API 및 직전 유효 거래일로 보완합니다.
+    [v2.9 무인증 통합 수집기 — stock.naver.com 신규 JSON API + 기준일(2026-12-16) 고정/검증 + 다중 폴백]
     """
     session = requests.Session()
-    end_dt = _now_kst().replace(tzinfo=None)
+    target_ts = resolve_target_trade_date(target_date)
+    end_dt = target_ts.to_pydatetime() if target_ts is not None else _now_kst().replace(tzinfo=None)
     start_dt = end_dt - timedelta(days=days)
     bizdate_str = end_dt.strftime("%Y%m%d")
 
+    if target_ts is not None:
+        print(f"  · [기준일 고정] {target_ts.strftime('%Y-%m-%d')} 장마감 기준 수집 모드 (bizdate={bizdate_str})")
+
     backup_df = _load_previous_history_backup(backup_csv_path)
-    stats = {}
+    stats = {"target_trade_date": target_ts.strftime("%Y-%m-%d") if target_ts is not None else "auto"}
 
     print("  · 네이버/야후 지수 및 글로벌 매크로 수집...")
     kp_api = fetch_naver_index_prices(session, "KOSPI", pages=15, page_size=60)
@@ -723,6 +790,14 @@ def fetch_krx_flow_data(days=1250, backup_csv_path="data/history_features.csv"):
         start_dt.strftime("%Y-%m-%d"),
         (end_dt + timedelta(days=1)).strftime("%Y-%m-%d"),
     )
+
+    if target_ts is not None:
+        if not kp_api.empty:
+            kp_api = kp_api[kp_api.index <= target_ts]
+        if not kd_api.empty:
+            kd_api = kd_api[kd_api.index <= target_ts]
+        if not macro_df.empty:
+            macro_df = macro_df[macro_df.index <= target_ts]
 
     stats["kospi_index"] = {
         "rows": int(len(kp_api)),
@@ -750,6 +825,8 @@ def fetch_krx_flow_data(days=1250, backup_csv_path="data/history_features.csv"):
 
     df.index.name = "Date"
     df = df[df.index >= pd.to_datetime(start_dt.strftime("%Y-%m-%d"))]
+    if target_ts is not None:
+        df = df[df.index <= target_ts]
 
     if not kd_api.empty:
         df["kosdaq_close"] = kd_api["close"].reindex(df.index).ffill().bfill()
@@ -760,7 +837,6 @@ def fetch_krx_flow_data(days=1250, backup_csv_path="data/history_features.csv"):
         df["kosdaq_close"] = 700.0
 
     print("  · 네이버 일별 거래대금(코스피+코스닥) 수집...")
-    # kp_api / kd_api에 이미 val_tril이 포함된 경우 그대로 활용, 비어있으면 전용 수집기 호출
     if not kp_api.empty and "val_tril" in kp_api.columns and kp_api["val_tril"].dropna().shape[0] >= 10:
         kp_val = kp_api[["val_tril"]].dropna()
         kp_val.attrs["source"] = kp_api.attrs.get("source", "stock.naver.com/daily-prices")
@@ -772,6 +848,12 @@ def fetch_krx_flow_data(days=1250, backup_csv_path="data/history_features.csv"):
         kd_val.attrs["source"] = kd_api.attrs.get("source", "stock.naver.com/daily-prices")
     else:
         kd_val = fetch_naver_index_trading_value(session, "KOSDAQ", pages=12)
+
+    if target_ts is not None:
+        if not kp_val.empty:
+            kp_val = kp_val[kp_val.index <= target_ts]
+        if not kd_val.empty:
+            kd_val = kd_val[kd_val.index <= target_ts]
 
     stats["trading_value"] = {
         "kospi_rows": int(len(kp_val)),
@@ -787,13 +869,11 @@ def fetch_krx_flow_data(days=1250, backup_csv_path="data/history_features.csv"):
     val_df.loc[val_df["kp_val"].isna() & val_df["kd_val"].isna(), "total_val_tril"] = np.nan
     val_df.loc[val_df["total_val_tril"] <= 0, "total_val_tril"] = np.nan
 
-    # 이전 CSV 백업의 유의미한 거래대금 보완
     if not backup_df.empty and "total_val_tril" in backup_df.columns:
         b_val = pd.to_numeric(backup_df["total_val_tril"], errors="coerce").reindex(df.index)
         if b_val.dropna().nunique() > 1:
             val_df["total_val_tril"] = val_df["total_val_tril"].fillna(b_val)
 
-    # 최근 거래대금과 거래량 비율로 과거 구간 거래대금 자연 보간 (3.5년 ML 학습용)
     valid_v = val_df["total_val_tril"].dropna()
     if len(valid_v) >= 5 and "kp_vol" in df.columns and df["kp_vol"].notna().sum() > 20:
         denom = df.loc[valid_v.index, "kp_vol"].replace(0, np.nan) * df.loc[valid_v.index, "kospi_close"]
@@ -807,6 +887,14 @@ def fetch_krx_flow_data(days=1250, backup_csv_path="data/history_features.csv"):
     kp_inv = fetch_naver_investor_trend(session, sosok="01", pages=16, bizdate=bizdate_str)
     kd_inv = fetch_naver_investor_trend(session, sosok="02", pages=16, bizdate=bizdate_str)
     fut_inv = fetch_naver_investor_trend(session, sosok="03", pages=16, bizdate=bizdate_str)
+
+    if target_ts is not None:
+        if not kp_inv.empty:
+            kp_inv = kp_inv[kp_inv.index <= target_ts]
+        if not kd_inv.empty:
+            kd_inv = kd_inv[kd_inv.index <= target_ts]
+        if not fut_inv.empty:
+            fut_inv = fut_inv[fut_inv.index <= target_ts]
 
     df["kp_foreign"], kp_src = _align_flow_series(df.index, kp_inv, "foreign", backup_df, "kp_foreign")
     df["kp_inst"], _ = _align_flow_series(df.index, kp_inv, "inst", backup_df, "kp_inst")
@@ -832,6 +920,8 @@ def fetch_krx_flow_data(days=1250, backup_csv_path="data/history_features.csv"):
 
     print("  · 네이버 증시자금(고객예탁금/신용잔고) 및 시장 밸류에이션 수집...")
     liq_df = fetch_liquidity_data(session, pages=16)
+    if target_ts is not None and not liq_df.empty:
+        liq_df = liq_df[liq_df.index <= target_ts]
     cur_per, cur_pbr, cur_div = fetch_kospi_market_valuation(session)
 
     stats["liquidity"] = {
@@ -840,13 +930,11 @@ def fetch_krx_flow_data(days=1250, backup_csv_path="data/history_features.csv"):
         "latest": liq_df.index[-1].strftime("%Y-%m-%d") if not liq_df.empty else None,
     }
 
-    # 최신 PER/PBR 기준으로 지수 변동에 비례하는 역사적 시장 밸류에이션 시계열 구성
     latest_close = float(df["kospi_close"].iloc[-1])
     df["kp_per"] = (cur_per * (df["kospi_close"] / latest_close)).clip(6.0, 22.0)
     df["kp_pbr"] = (cur_pbr * (df["kospi_close"] / latest_close)).clip(0.65, 1.55)
     df["kp_div"] = (cur_div * (latest_close / df["kospi_close"])).clip(1.0, 4.0)
 
-    # 예탁금·신용(T+1 공시 특성상 최신 거래일 직전일까지 들어오므로 outer join 후 ffill하여 최신 거래일에 반영)
     if not liq_df.empty:
         combined_idx = df.index.union(liq_df.index).sort_values()
         liq_aligned = liq_df[["deposit", "credit"]].reindex(combined_idx).ffill().reindex(df.index)
@@ -856,7 +944,6 @@ def fetch_krx_flow_data(days=1250, backup_csv_path="data/history_features.csv"):
         df["deposit"] = np.nan
         df["credit"] = np.nan
 
-    # 예탁금/신용 수집 실패 시 이전 백업 CSV의 유효 시계열 우선 활용
     if not backup_df.empty:
         for col, default_const in [("deposit", 550000.0), ("credit", 180000.0)]:
             if col in backup_df.columns and df[col].dropna().empty:
@@ -949,7 +1036,6 @@ def generate_instructor_briefing(f):
     latest = f.iloc[-1]
     latest_date = f.index[-1].strftime("%Y년 %m월 %d일")
 
-    # 수급 데이터가 전체 0으로 비정상 수집된 경우 감지
     flow_all_zero = (
         abs(float(latest.get("f_spot_5d", 0.0) or 0.0)) <= 1e-6
         and abs(float(latest.get("f_fut_5d", 0.0) or 0.0)) <= 1e-6
