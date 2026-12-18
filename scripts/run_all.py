@@ -129,8 +129,13 @@ def _print_collection_diagnostics(feat_df, briefing=None):
 
     print("  ── [수집·검증 리포트] ─────────────────────────────────────")
     print(
-        f"  · 기준 거래일: {latest_dt} (고정 설정: {stats.get('target_trade_date', DEFAULT_TARGET_TRADE_DATE)}) | "
+        f"  · [기준일] {latest_dt} (판별: {stats.get('target_mode', '자동')} / 상한 {stats.get('target_trade_date', latest_dt)}) | "
         f"타임라인 {len(feat_df)}거래일"
+    )
+    print(
+        f"  · [지수·환율] 코스피 {float(latest['kospi_close']):,.2f} ({float(latest['kospi_pct']):+.2f}%) | "
+        f"코스닥 {float(latest['kosdaq_close']):,.2f} ({float(latest['kosdaq_pct']):+.2f}%) | "
+        f"원/달러 {float(latest['usdkrw']):,.1f}원"
     )
     print(
         f"  · 지수 수집: KOSPI {kp_idx.get('rows', 0)}건({kp_idx.get('source', '-')}, 최신 {kp_idx.get('latest', '-')}) | "
@@ -178,10 +183,10 @@ def _print_collection_diagnostics(feat_df, briefing=None):
 
 def main():
     os.makedirs("data", exist_ok=True)
-    target_trade_date = os.environ.get("TARGET_TRADE_DATE", DEFAULT_TARGET_TRADE_DATE).strip()
+    target_trade_date = os.environ.get("TARGET_TRADE_DATE", DEFAULT_TARGET_TRADE_DATE).strip() or "auto"
     print(
         f"▶ [1/6] 3.5년치 수급·거래대금·시장밸류, 예탁금/신용, 글로벌 매크로 수집 중... "
-        f"(기준일: {target_trade_date})"
+        f"(기준일 설정: {target_trade_date})"
     )
     raw_df = fetch_krx_flow_data(days=1250, target_date=target_trade_date)
     feat_df = build_features(raw_df)

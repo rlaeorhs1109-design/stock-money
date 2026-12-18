@@ -14,7 +14,8 @@ from bs4 import BeautifulSoup
 warnings.filterwarnings("ignore")
 
 KST = timezone(timedelta(hours=9))
-DEFAULT_TARGET_TRADE_DATE = "2026-12-16"
+DEFAULT_TARGET_TRADE_DATE = "auto"
+MARKET_CLOSE_CUTOFF_KST = (15, 40)  # KST 15:40 이후부터 당일 장마감 확정 데이터로 판별
 
 HEADERS = {
     "User-Agent": (
@@ -49,11 +50,37 @@ def _now_kst():
     return datetime.now(KST)
 
 
+def _latest_closed_kst_trade_date(now_kst=None):
+    """
+    KST 현재 시각 기준 최신 유효 장마감 거래일(상한일) 자동 판별:
+    - 평일(월~금) 15:40 KST 이후: 당일 장마감 기준
+    - 평일(월~금) 15:40 KST 이전(장전/장중): 직전 평일(금요일 포함) 장마감 기준
+    - 주말(토/일): 직전 금요일 장마감 기준
+    ※ 공휴일은 실제 거래일 데이터(df.index <= target_ts) 필터로 직전 유효 거래일에 자동 정렬됩니다.
+    """
+    now = now_kst or _now_kst()
+    cutoff_h, cutoff_m = MARKET_CLOSE_CUTOFF_KST
+    d = now.date()
+
+    if d.weekday() == 5:  # 토요일
+        d = d - timedelta(days=1)
+    elif d.weekday() == 6:  # 일요일
+        d = d - timedelta(days=2)
+    else:
+        if (now.hour, now.minute) < (cutoff_h, cutoff_m):
+            d = d - timedelta(days=1)
+            while d.weekday() >= 5:
+                d = d - timedelta(days=1)
+
+    return pd.Timestamp(datetime(d.year, d.month, d.day))
+
+
 def resolve_target_trade_date(target_date=None):
     """
     수집 기준일 결정:
-    - 명시적 target_date 또는 환경변수 TARGET_TRADE_DATE 사용 (기본값: '2026-12-16' 장마감 기준)
-    - 'auto' 지정 시 KST 현재 기준 최신 마감 거래일 자동 사용
+    - 기본값('auto' 또는 빈 문자열): KST 현재 시각 기준 최신 장마감 거래일 자동 판별
+      (장중/장전에는 직전 거래일, 장마감 15:40 KST 이후에는 당일)
+    - 명시적 YYYY-MM-DD(또는 TARGET_TRADE_DATE 환경변수) 지정 시 해당 날짜 기준 고정
     """
     raw = (
         target_date
@@ -62,10 +89,10 @@ def resolve_target_trade_date(target_date=None):
     )
     raw_str = str(raw or "").strip()
     if not raw_str or raw_str.lower() == "auto":
-        return None
+        return _latest_closed_kst_trade_date()
     dt = _parse_kr_date(raw_str)
     if dt is None:
-        return None
+        return _latest_closed_kst_trade_date()
     return pd.Timestamp(dt)
 
 
@@ -551,7 +578,7 @@ def fetch_liquidity_data(session, pages=16):
                 credit = _to_float(item.get("creditLoan"), default=np.nan)
                 if dt is None or np.isnan(deposit) or deposit <= 0:
                     continue
-                if not np.isnan(credit) and credit < 0:
+                if not np.isnan(credit) and credit <= 0:
                     credit = np.nan
                 records.append({"Date": pd.Timestamp(dt), "deposit": deposit, "credit": credit})
             if isinstance(data, dict) and data.get("last") is True:
@@ -734,13 +761,19 @@ def _align_flow_series(index, live_df, col_name, backup_df=None, backup_col=None
 
     if backup_df is not None and not backup_df.empty and backup_col and backup_col in backup_df.columns:
         b_s = pd.to_numeric(backup_df[backup_col], errors="coerce").reindex(index)
+        core_cols = [c for c in ["kp_foreign", "kp_inst", "kd_foreign", "fut_foreign"] if c in backup_df.columns]
+        if core_cols:
+            b_core = backup_df[core_cols].apply(pd.to_numeric, errors="coerce").reindex(index)
+            all_zero_backup_row = (b_core.fillna(0.0).abs() <= 1e-6).all(axis=1)
+            b_s = b_s.mask(all_zero_backup_row, np.nan)
         if (b_s.fillna(0.0).abs() > 1e-6).sum() > 0:
             if s.notna().sum() == 0:
                 used_source = "backup_csv"
             s = s.fillna(b_s)
 
+    latest_filled_by_ffill = bool(len(s) > 0 and pd.isna(s.iloc[-1]))
     s = s.ffill(limit=5)
-    return s.fillna(0.0), used_source
+    return s.fillna(0.0), used_source, latest_filled_by_ffill
 
 
 def _guard_all_zero_recent_flows(df):
@@ -768,19 +801,31 @@ def _guard_all_zero_recent_flows(df):
 
 def fetch_krx_flow_data(days=1250, backup_csv_path="data/history_features.csv", target_date=None):
     """
-    [v2.9 무인증 통합 수집기 — stock.naver.com 신규 JSON API + 기준일(2026-12-16) 고정/검증 + 다중 폴백]
+    [v2.11 무인증 통합 수집기 — stock.naver.com 신규 JSON API + KST 최신 장마감 거래일 자동 판별 + 다중 폴백]
     """
     session = requests.Session()
+    raw_mode = (
+        str(target_date).strip()
+        if target_date is not None
+        else os.environ.get("TARGET_TRADE_DATE", DEFAULT_TARGET_TRADE_DATE).strip()
+    )
     target_ts = resolve_target_trade_date(target_date)
     end_dt = target_ts.to_pydatetime() if target_ts is not None else _now_kst().replace(tzinfo=None)
     start_dt = end_dt - timedelta(days=days)
     bizdate_str = end_dt.strftime("%Y%m%d")
 
-    if target_ts is not None:
-        print(f"  · [기준일 고정] {target_ts.strftime('%Y-%m-%d')} 장마감 기준 수집 모드 (bizdate={bizdate_str})")
+    now_kst = _now_kst()
+    mode_label = "자동(KST 장마감 기준)" if (not raw_mode or raw_mode.lower() == "auto") else f"수동 지정({raw_mode})"
+    print(
+        f"  · [기준일 판별] 모드={mode_label} | 현재 {now_kst.strftime('%Y-%m-%d %H:%M KST')} "
+        f"→ 유효 장마감 상한일 {target_ts.strftime('%Y-%m-%d')} (bizdate={bizdate_str})"
+    )
 
     backup_df = _load_previous_history_backup(backup_csv_path)
-    stats = {"target_trade_date": target_ts.strftime("%Y-%m-%d") if target_ts is not None else "auto"}
+    stats = {
+        "target_trade_date": target_ts.strftime("%Y-%m-%d"),
+        "target_mode": mode_label,
+    }
 
     print("  · 네이버/야후 지수 및 글로벌 매크로 수집...")
     kp_api = fetch_naver_index_prices(session, "KOSPI", pages=15, page_size=60)
@@ -896,14 +941,14 @@ def fetch_krx_flow_data(days=1250, backup_csv_path="data/history_features.csv", 
         if not fut_inv.empty:
             fut_inv = fut_inv[fut_inv.index <= target_ts]
 
-    df["kp_foreign"], kp_src = _align_flow_series(df.index, kp_inv, "foreign", backup_df, "kp_foreign")
-    df["kp_inst"], _ = _align_flow_series(df.index, kp_inv, "inst", backup_df, "kp_inst")
-    df["kp_pension"], _ = _align_flow_series(df.index, kp_inv, "pension", backup_df, "kp_pension")
-    df["kd_foreign"], kd_src = _align_flow_series(df.index, kd_inv, "foreign", backup_df, "kd_foreign")
-    df["kd_inst"], _ = _align_flow_series(df.index, kd_inv, "inst", backup_df, "kd_inst")
-    df["fut_foreign"], fut_src = _align_flow_series(df.index, fut_inv, "foreign", backup_df, "fut_foreign")
+    df["kp_foreign"], kp_src, kp_ffill = _align_flow_series(df.index, kp_inv, "foreign", backup_df, "kp_foreign")
+    df["kp_inst"], _, _ = _align_flow_series(df.index, kp_inv, "inst", backup_df, "kp_inst")
+    df["kp_pension"], _, _ = _align_flow_series(df.index, kp_inv, "pension", backup_df, "kp_pension")
+    df["kd_foreign"], kd_src, kd_ffill = _align_flow_series(df.index, kd_inv, "foreign", backup_df, "kd_foreign")
+    df["kd_inst"], _, _ = _align_flow_series(df.index, kd_inv, "inst", backup_df, "kd_inst")
+    df["fut_foreign"], fut_src, fut_ffill = _align_flow_series(df.index, fut_inv, "foreign", backup_df, "fut_foreign")
 
-    carried_latest_flow = _guard_all_zero_recent_flows(df)
+    carried_latest_flow = _guard_all_zero_recent_flows(df) or kp_ffill or kd_ffill or fut_ffill
 
     stats["investor_trend"] = {
         "kospi_rows": int(len(kp_inv)),
@@ -1076,7 +1121,14 @@ def generate_instructor_briefing(f):
     dep_diff = float(latest["deposit_5d_diff"]) if pd.notna(latest["deposit_5d_diff"]) else 0.0
     cred_rat = float(latest["credit_ratio"]) if pd.notna(latest["credit_ratio"]) else 30.0
     dep_tril = float(latest["deposit"]) / 10000.0 if pd.notna(latest["deposit"]) else 0.0
-    if dep_diff > 0 and cred_rat < 35.0:
+    liq_flat_default = (
+        abs(dep_diff) <= 1e-6
+        and abs(float(latest.get("deposit", 0.0) or 0.0) - 550000.0) <= 1e-6
+    )
+    if liq_flat_default:
+        score += 12
+        c3 = ("WARN", f"예탁금·신용 공시 보완 대기 중 (잠정 중립 반영 · 신용비율 {cred_rat:.1f}%)")
+    elif dep_diff > 0 and cred_rat < 35.0:
         score += 25
         c3 = ("PASS", f"예탁금 {dep_tril:.2f}조 (5일 {dep_diff:+,.0f}억↑), 신용비율 {cred_rat:.1f}% 건전")
     elif dep_diff > 0:

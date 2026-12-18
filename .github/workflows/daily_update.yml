@@ -2,12 +2,21 @@ name: Daily Market Flow & AI Update
 
 on:
   schedule:
-    # 평일(월~금) 한국시간(KST) 오후 4시 30분 자동 실행 (UTC 07:30)
+    # 평일(월~금) 한국시간(KST) 오후 4시 30분 자동 실행 (UTC 07:30 = KST 16:30, 장마감 15:30 이후 수급 확정)
     - cron: '30 7 * * 1-5'
   workflow_dispatch: # GitHub Actions 탭에서 수동 즉시 실행 가능
+    inputs:
+      target_trade_date:
+        description: '기준 거래일 (auto=KST 최신 장마감일 자동, 또는 YYYY-MM-DD)'
+        required: false
+        default: 'auto'
 
 permissions:
   contents: write
+
+concurrency:
+  group: daily-market-update
+  cancel-in-progress: false
 
 jobs:
   update-market-data:
@@ -28,14 +37,24 @@ jobs:
 
       - name: Run FlowRadar PRO Pipeline (Data + History + ML + Gemini Coach)
         env:
+          TZ: Asia/Seoul
+          TARGET_TRADE_DATE: ${{ inputs.target_trade_date || 'auto' }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
         run: |
           python scripts/run_all.py
 
       - name: Commit and push updated data
+        env:
+          TZ: Asia/Seoul
         run: |
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git config --local user.name "FlowRadar PRO Bot"
           git add data/
-          git diff --quiet && git diff --staged --quiet || (git commit -m "📊 Daily auto-update: $(date +'%Y-%m-%d')" && git push)
+          if git diff --quiet && git diff --staged --quiet; then
+            echo "변경된 데이터 없음"
+          else
+            git commit -m "📊 Daily auto-update: $(date +'%Y-%m-%d %H:%M KST')"
+            git pull --rebase origin main || true
+            git push
+          fi
