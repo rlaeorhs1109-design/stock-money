@@ -642,7 +642,7 @@
         btn.classList.add('active');
       }
       if (!CURRENT_DATA) return;
-      const rows = CURRENT_DATA.daily_table.slice(0, limit);
+      const rows = (CURRENT_DATA.daily_table || []).slice(0, limit);
       document.getElementById('dailyTableBody').innerHTML = rows.map(r => `
         <tr>
           <td>${r.date}</td>
@@ -701,7 +701,7 @@
         }
       }
 
-      document.getElementById('historyMatches').innerHTML = h.top_matches.map((m, idx) => `
+      document.getElementById('historyMatches').innerHTML = (h.top_matches || []).map((m, idx) => `
         <div class="match-card">
           <div class="match-head">
             <div style="min-width:0; flex:1;">
@@ -780,7 +780,7 @@
           : `🏛️ <strong>중기 보유 읽기 기준 (${meta.weights}):</strong> 아래 XAI 근거 중 <strong>밸류에이션(보라·초록 막대)</strong> 항목을 강조 표시합니다.`;
       }
 
-      document.getElementById('featureBars').innerHTML = ai.feature_importance.map(f => {
+      document.getElementById('featureBars').innerHTML = (ai.feature_importance || []).map(f => {
         const isVal = f.category === 'valuation';
         const isFocus = isShort ? !isVal : isVal;
         const tag = isVal
@@ -830,7 +830,7 @@
         }
       }
 
-      document.getElementById('auditTableBody').innerHTML = ai.audit_log.map(a => {
+      document.getElementById('auditTableBody').innerHTML = (ai.audit_log || []).map(a => {
         const resCls = (a.result === '고신뢰적중' || a.result === '적중')
           ? 'pill-bull'
           : (a.result === '관망(패스)' ? 'pill-neutral' : (a.result === '대기중' ? 'pill-warn' : 'pill-fail'));
@@ -887,8 +887,9 @@
         scoreEl.style.color = '#f87171';
         fillEl.style.background = 'linear-gradient(90deg, #ef4444, #f97316)';
       }
-      document.getElementById('aiMiniProb').textContent = `${d.ai_ml.bull_prob_20d}%`;
-      document.getElementById('aiMiniLbl').textContent = d.ai_ml.signal_label || 'AI 20일 상승확률';
+      const aiSummary = d.ai_ml || {};
+      document.getElementById('aiMiniProb').textContent = `${aiSummary.bull_prob_20d ?? '--'}%`;
+      document.getElementById('aiMiniLbl').textContent = aiSummary.signal_label || 'AI 20일 상승확률';
       document.getElementById('verdictTitle').textContent = b.verdict_title;
       document.getElementById('verdictMsg').textContent = b.verdict_msg;
       document.getElementById('todayMsg').textContent = b.today_msg;
@@ -906,8 +907,9 @@
 
       const ssBlock = document.getElementById('stockSectorBlock');
       const ssMsgEl = document.getElementById('stockSectorMsg');
+      const hasStockVal = Boolean(d.valuation && Array.isArray(d.valuation.stocks) && d.valuation.stocks.length > 0);
       if (ssBlock && ssMsgEl) {
-        if (b.stock_sector_msg) {
+        if (b.stock_sector_msg && hasStockVal) {
           ssMsgEl.textContent = b.stock_sector_msg;
           ssBlock.style.display = 'block';
         } else {
@@ -957,7 +959,7 @@
         renderHomeMarketValuation(d);
       }
 
-      document.getElementById('checklistBox').innerHTML = b.checklist.map(c => {
+      document.getElementById('checklistBox').innerHTML = (b.checklist || []).map(c => {
         const cls = c.status === 'PASS' ? 'pill-bull' : (c.status === 'WARN' ? 'pill-warn' : 'pill-fail');
         const txt = c.status === 'PASS' ? '통과' : (c.status === 'WARN' ? '주의' : '미달');
         return `
@@ -1049,8 +1051,8 @@
 
     async function loadData(forceReload = false) {
       try {
-        const url = './data/market_data.json' + (forceReload ? '?t=' + Date.now() : '');
-        const res = await fetch(url);
+        const url = './data/market_data.json?t=' + Date.now();
+        const res = await fetch(url, { cache: 'no-store' });
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const json = await res.json();
         renderAll(json);
