@@ -11,6 +11,9 @@ on:
         required: false
         default: 'auto'
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
 permissions:
   contents: write
 
@@ -44,6 +47,30 @@ jobs:
         run: |
           python scripts/run_all.py
 
+      - name: Sanity-check JSON outputs under data/
+        run: |
+          python - <<'PY'
+          import json, sys
+          from pathlib import Path
+
+          json_files = sorted(Path("data").glob("*.json"))
+          assert json_files, "data/ 아래 JSON 파일이 없습니다."
+          for path in json_files:
+              size = path.stat().st_size
+              if size <= 2:
+                  print(f"❌ {path}: 파일 크기 비정상 ({size} bytes)")
+                  sys.exit(1)
+              try:
+                  obj = json.loads(path.read_text(encoding="utf-8"))
+              except Exception as exc:
+                  print(f"❌ {path}: JSON 파싱 실패 ({exc})")
+                  sys.exit(1)
+              if isinstance(obj, (dict, list)) and len(obj) == 0:
+                  print(f"❌ {path}: 빈 JSON 데이터")
+                  sys.exit(1)
+              print(f"✅ {path} OK ({size} bytes)")
+          PY
+
       - name: Commit and push updated data
         env:
           TZ: Asia/Seoul
@@ -55,6 +82,26 @@ jobs:
             echo "변경된 데이터 없음"
           else
             git commit -m "📊 Daily auto-update: $(date +'%Y-%m-%d %H:%M KST')"
-            git pull --rebase origin main || true
-            git push
+            for attempt in 1 2 3; do
+              git pull --rebase --autostash origin main || true
+              if git push; then
+                echo "✅ Push succeeded (attempt $attempt)"
+                exit 0
+              fi
+              echo "⚠ Push rejected (attempt $attempt/3), retrying..."
+              sleep 2
+            done
+            echo "❌ Push failed after 3 attempts"
+            exit 1
           fi
+
+      - name: Write failure diagnostic summary
+        if: failure()
+        run: |
+          {
+            echo "### Workflow Failure Summary"
+            echo "- **Workflow:** ${{ github.workflow }}"
+            echo "- **Status:** ${{ job.status }}"
+            echo "- **Commit:** \`${{ github.sha }}\`"
+            echo "- **Run:** ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          } >> "$GITHUB_STEP_SUMMARY"
